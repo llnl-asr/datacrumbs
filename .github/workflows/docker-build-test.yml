@@ -298,6 +298,17 @@ jobs:
             printf '\n' >> "${CONFIG_YAML}"
             sed 's/^/  /' "${capture}" >> "${CONFIG_YAML}"
           done
+          # A target on a libc symbol that does not exist: it must be marked invalid at attach
+          # time without failing the run.
+          cat >> "${CONFIG_YAML}" <<'EOF_MISSING'
+            - name: sys_io_missing
+              probe: custom
+              type: custom
+              plugin: sys_io
+              targets:
+                - {program: fread_entry, function: datacrumbs_ci_no_such_symbol, binary: "auto:libc.so.6"}
+                - {program: fread_exit, function: datacrumbs_ci_no_such_symbol, binary: "auto:libc.so.6", ret: true}
+          EOF_MISSING
           cat "${CONFIG_YAML}"
           rm -f "${PROBE_FILE}"
           probe_dir="$(dirname "${PROBE_FILE}")"
@@ -417,6 +428,48 @@ jobs:
           test -f "${OUT_FILE}"
           test "$(wc -c <"${OUT_FILE}")" = "16777216"
 
+          # Calls with a file offset (pread64) and stdio calls (fread/fwrite), 1 MiB each so they
+          # stay above the small-event threshold.
+          set +e
+          timeout --signal=TERM --kill-after=10s 60s \
+            "${INSTALL_PREFIX}/bin/datacrumbs_wrap" python3 - "${OUT_FILE}" <<'EOF_PY'
+          import ctypes
+          import os
+          import sys
+
+          path = sys.argv[1]
+          mib = 1 << 20
+          fd = os.open(path, os.O_RDONLY)
+          for i in range(4):
+              assert len(os.pread(fd, mib, (i + 1) * mib)) == mib
+          os.close(fd)
+
+          libc = ctypes.CDLL("libc.so.6")
+          libc.fopen.restype = ctypes.c_void_p
+          libc.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+          for name in ("fread", "fwrite"):
+              fn = getattr(libc, name)
+              fn.restype = ctypes.c_size_t
+              fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
+          libc.fclose.argtypes = [ctypes.c_void_p]
+          buf = ctypes.create_string_buffer(mib)
+          src = libc.fopen(path.encode(), b"rb")
+          dst = libc.fopen((path + ".stdio").encode(), b"wb")
+          assert src and dst
+          for _ in range(4):
+              assert libc.fread(buf, 4096, mib // 4096, src) == mib // 4096
+              assert libc.fwrite(buf, 4096, mib // 4096, dst) == mib // 4096
+          libc.fclose(src)
+          libc.fclose(dst)
+          EOF_PY
+          stdio_status=$?
+          set -e
+          if [[ "${stdio_status}" -ne 0 ]]; then
+            echo "offset/stdio workload failed with status ${stdio_status}"
+            exit "${stdio_status}"
+          fi
+          test "$(wc -c <"${OUT_FILE}.stdio")" = "4194304"
+
           sleep 5
           "${INSTALL_PREFIX}/bin/datacrumbs_service_wrapper" stop "${JOB_ID}" "${service_user}" "${PROBE_FILE}"
           trap - EXIT
@@ -456,6 +509,22 @@ jobs:
           echo "sys_io events: ${sys_io_events}, minimal events: ${minimal_events}"
           test "${sys_io_events}" -gt 0
           test "${minimal_events}" -gt 0
+          # sys_io data calls carry their offset, and fread/fwrite are traced.
+          sys_io_lines() {
+            sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+              grep '"cat":"sys_io"' || true
+          }
+          offset_events="$(sys_io_lines | grep -c '"offset":' || true)"
+          fread_events="$(sys_io_lines | grep -c '"name":"fread"' || true)"
+          fwrite_events="$(sys_io_lines | grep -c '"name":"fwrite"' || true)"
+          echo "sys_io events with offset: ${offset_events}, fread: ${fread_events}, fwrite: ${fwrite_events}"
+          sys_io_lines | grep -m 3 -E '"name":"(pread64|fread|fwrite)"' || true
+          test "${offset_events}" -gt 0
+          test "${fread_events}" -gt 0
+          test "${fwrite_events}" -gt 0
+          # The target on a missing libc symbol was skipped, not fatal.
+          sudo grep -rh "sys_io_missing" "${LOG_DIR}" | head -n 5 || true
+          sudo grep -rq "Custom probe sys_io_missing.datacrumbs_ci_no_such_symbol (plugin sys_io) not attached" "${LOG_DIR}"
 
       - name: Upload datacrumbs logs
         if: always()
