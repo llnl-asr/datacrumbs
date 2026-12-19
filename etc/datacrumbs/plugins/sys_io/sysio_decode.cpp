@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Userspace decoder for sys_io events: adds the file hash and the byte count.
+// Userspace decoder for sys_io events: adds the file hash, the byte count and, for data calls,
+// the offset, user buffer and requested bytes. Each arg is emitted only when set.
 #include <datacrumbs/server/process/plugin_decoder.h>
 
 #include "sysio.bpf.h"
@@ -17,6 +18,15 @@ datacrumbs::EventWithId* decode_sysio_event(const void* data, size_t size, uint6
   }
   if (event->size != 0) {
     args->emplace("size", event->size);
+  }
+  if (event->has_offset) {
+    args->emplace("offset", event->offset);
+  }
+  if (event->buf != 0) {
+    args->emplace("buf", event->buf);
+  }
+  if (event->req != 0) {
+    args->emplace("req", event->req);
   }
   return datacrumbs::make_plugin_event(event, index, args);
 }

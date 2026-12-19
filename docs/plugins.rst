@@ -161,3 +161,29 @@ Decoders
 ``plugin.cmake``; a name that is not a plugin of the build fails to compile. At
 startup the server warns about plugins without a decoder (their events are
 dropped) and about duplicate decoders.
+
+The sys_io plugin
+=================
+
+``sys_io`` traces file I/O system calls (``open``, ``openat``, ``openat2``,
+``read``, ``write``, ``pread64``, ``pwrite64``, the vector calls, ``lseek``,
+``fsync`` and the other calls on a file descriptor) and the stdio calls
+``fread`` and ``fwrite``, which are uprobes on libc (``binary:
+"auto:libc.so.6"`` in its ``capture.yaml``; ``FILE->_fileno`` gives the file
+descriptor). Each event is named after the function it traces and has these
+args, each only when it is set:
+
+``fhash``
+    Hash of the file name, from the ``open`` call that returned the file
+    descriptor. Descriptors are tracked per process, so a thread that reads a
+    file another thread opened still gets its name.
+``size``
+    Bytes the call returned (``fread``/``fwrite``: items times element size).
+``offset``
+    File offset, for calls that take one (``pread64``, ``pwrite64``,
+    ``preadv``, ``pwritev``, and ``preadv2``/``pwritev2`` unless the offset is
+    -1). It is written even when it is 0.
+``buf``
+    User buffer; for vector calls, the first iovec's.
+``req``
+    Bytes requested; for vector calls, summed over the first 64 iovecs.

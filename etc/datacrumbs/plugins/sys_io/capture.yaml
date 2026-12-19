@@ -1,7 +1,9 @@
 # capture_probes entry for the sys_io plugin. Paste it under capture_probes: in a host
 # config for datacrumbs_probe_configurator; it needs a datacrumbs built with
-# -DDATACRUMBS_PLUGIN_SYS_IO=ON. Each syscall is one event: its entry and exit programs
-# attach with the same cookie. Drop the targets of syscalls you do not want traced.
+# -DDATACRUMBS_PLUGIN_SYS_IO=ON. Each call is one event: its entry and exit programs
+# attach with the same cookie. Drop the targets of calls you do not want traced.
+# fread and fwrite are libc functions (uprobes); "auto:libc.so.6" is resolved to the
+# node's libc by datacrumbs_probe_configurator.
 - name: sys_io
   probe: custom
   type: custom
@@ -49,3 +51,7 @@
     - {program: open_exit, function: open, ret: true}
     - {program: openat2_entry, function: openat2}
     - {program: openat2_exit, function: openat2, ret: true}
+    - {program: fread_entry, function: fread, binary: "auto:libc.so.6"}
+    - {program: fread_exit, function: fread, binary: "auto:libc.so.6", ret: true}
+    - {program: fwrite_entry, function: fwrite, binary: "auto:libc.so.6"}
+    - {program: fwrite_exit, function: fwrite, binary: "auto:libc.so.6", ret: true}

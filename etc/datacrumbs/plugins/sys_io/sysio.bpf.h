@@ -18,7 +18,12 @@ struct sysio_event_t {
   unsigned long long ts;
   unsigned long long dur;
   unsigned int fhash;
-  unsigned long long size;
+  unsigned long long size;    // bytes the call returned (fread/fwrite: items x element size)
+  unsigned long long offset;  // file offset, valid when has_offset
+  unsigned long long buf;     // user buffer (the first iovec's for vector calls)
+  unsigned long long req;     // bytes requested (summed over the iovecs for vector calls)
+  // 0 for read/write/readv/writev/fread/fwrite, and preadv2/pwritev2 with offset -1.
+  unsigned int has_offset;
 };
 
 #endif  // DATACRUMBS_PLUGINS_SYS_IO_SYSIO_BPF_H
