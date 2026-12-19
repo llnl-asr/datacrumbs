@@ -114,7 +114,26 @@ set(DATACRUMBS_MAX_PROBE_CATEGORIES "4096" CACHE STRING "Maximum probe categorie
 # time once this elapses, bounding how long a leaked file remains usable.
 set(DATACRUMBS_PROBE_SIGNATURE_TTL_SECONDS "604800" CACHE STRING "Seconds a datacrumbs probe signature remains valid")
 
-include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_munge.cmake)
+# How the probe manager is reached and how it learns who is calling:
+#   CLUSTER  one manager serves every node over TCP; callers send a munge credential.
+#   LOCAL    single machine: a Unix socket on this host; the kernel reports the caller
+#            (SO_PEERCRED), so munge is neither needed nor linked.
+set(DATACRUMBS_PROBE_MANAGER "CLUSTER" CACHE STRING "Probe manager mode (CLUSTER or LOCAL)")
+set_property(CACHE DATACRUMBS_PROBE_MANAGER PROPERTY STRINGS CLUSTER LOCAL)
+string(TOUPPER "${DATACRUMBS_PROBE_MANAGER}" DATACRUMBS_PROBE_MANAGER)
+if(NOT DATACRUMBS_PROBE_MANAGER MATCHES "^(CLUSTER|LOCAL)$")
+    message(FATAL_ERROR "[${UPPER_PROJECT_NAME}] DATACRUMBS_PROBE_MANAGER must be CLUSTER or LOCAL, not '${DATACRUMBS_PROBE_MANAGER}'")
+endif()
+if(DATACRUMBS_PROBE_MANAGER STREQUAL "LOCAL")
+    set(DATACRUMBS_PROBE_MANAGER_LOCAL ON)
+    message(STATUS "[${UPPER_PROJECT_NAME}] Probe manager: LOCAL (Unix socket, SO_PEERCRED)")
+    set(DATACRUMBS_PROBE_MANAGER_AUTH_LIB "")
+else()
+    set(DATACRUMBS_PROBE_MANAGER_LOCAL OFF)
+    message(STATUS "[${UPPER_PROJECT_NAME}] Probe manager: CLUSTER (TCP, munge)")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_munge.cmake)
+    set(DATACRUMBS_PROBE_MANAGER_AUTH_LIB Munge::Munge)
+endif()
 
 # ------------------------------------------------------------------------------
 # Derive CMake variables based on options
@@ -371,7 +390,7 @@ set(DATACRUMBS_PROBE_MANAGER_SERVICE_SRC
 )
 
 add_executable(datacrumbs_probe_manager ${DATACRUMBS_PROBE_MANAGER_SERVICE_SRC} ${DATACRUMBS_COMMON_SRC})
-target_link_libraries(datacrumbs_probe_manager ${DEPENDENCY_LIB} Munge::Munge)
+target_link_libraries(datacrumbs_probe_manager ${DEPENDENCY_LIB} ${DATACRUMBS_PROBE_MANAGER_AUTH_LIB})
 install(TARGETS datacrumbs_probe_manager
     RUNTIME DESTINATION "${DATACRUMBS_INSTALL_SBINARYDIR}"
 )

@@ -64,6 +64,11 @@ Common options include:
 - `DATACRUMBS_KERNEL_HEADERS_PATH`
 - `DATACRUMBS_TRACE_ALL_PROCESSES_OPT`
 - `DATACRUMBS_MAX_RUNTIME_FUNCTIONS`
+- `DATACRUMBS_PROBE_MANAGER`: `CLUSTER` (default) or `LOCAL`. With `LOCAL`,
+  for a single machine, the probe manager listens on a Unix socket and munge
+  is not needed (see
+  :doc:`deployment`). datacrumbs-utils reads the mode from the installed
+  `datacrumbs_config.h` and builds to match.
 
 Example:
 
@@ -105,6 +110,11 @@ binary, and the HMAC covers the signed probe document metadata plus the
 categories payload so post-sign tampering is detected. The configurator sends
 only the canonical signing payload to the manager service and writes the final
 probe document locally.
+
+In cluster mode (the default) the configurator reaches the manager over TCP
+and proves who it runs as with a munge credential; built with
+`-DDATACRUMBS_PROBE_MANAGER=LOCAL`, it uses the manager's Unix socket and
+the manager reads the caller from the socket.
 
 Dependencies
 ============

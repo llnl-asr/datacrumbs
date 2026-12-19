@@ -11,7 +11,9 @@
 #include <datacrumbs/datacrumbs_config.h>
 #include <grp.h>
 #include <json-c/json.h>
+#if !DATACRUMBS_PROBE_MANAGER_LOCAL
 #include <munge.h>
+#endif
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pwd.h>
@@ -19,6 +21,7 @@
 #include <sqlite3.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -99,12 +102,39 @@ bool validate_exact_keys(json_object* obj, const std::unordered_set<std::string>
 }
 
 /**
- * @brief Identity of an RPC caller, attested by munge rather than claimed.
+ * @brief Identity of an RPC caller, attested rather than claimed: by munge in cluster mode, by the
+ *        kernel (SO_PEERCRED) in local mode.
  */
 struct CallerIdentity {
-  uid_t uid = static_cast<uid_t>(-1);  ///< Caller uid attested by munged.
-  gid_t gid = static_cast<gid_t>(-1);  ///< Caller primary gid attested by munged.
+  uid_t uid = static_cast<uid_t>(-1);  ///< Caller uid.
+  gid_t gid = static_cast<gid_t>(-1);  ///< Caller primary gid.
 };
+
+#if DATACRUMBS_PROBE_MANAGER_LOCAL
+/**
+ * @brief Identify the process at the other end of a Unix socket connection.
+ *
+ * In local mode the manager and its callers share a host, so the kernel reports
+ * the uid/gid the caller connected with; nothing in the request is trusted.
+ *
+ * @param client_fd Accepted Unix socket connection.
+ * @param identity Output populated with the peer's uid/gid on success.
+ * @param error Output populated with the reason on failure.
+ * @return True when the peer credentials could be read.
+ */
+bool identify_peer(int client_fd, CallerIdentity* identity, std::string* error) {
+  struct ucred credentials = {};
+  socklen_t length = sizeof(credentials);
+  if (getsockopt(client_fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0 ||
+      length != sizeof(credentials)) {
+    *error = std::string("cannot read peer credentials: ") + std::strerror(errno);
+    return false;
+  }
+  identity->uid = credentials.uid;
+  identity->gid = credentials.gid;
+  return true;
+}
+#else
 
 /**
  * @brief Authenticate an RPC caller from the munge credential on the request.
@@ -166,6 +196,7 @@ bool authenticate_caller(const std::string& credential, const std::string& paylo
   identity->gid = gid;
   return true;
 }
+#endif  // DATACRUMBS_PROBE_MANAGER_LOCAL
 
 /**
  * @brief Check read access to a path as a specific uid by dropping privileges.
@@ -471,7 +502,7 @@ std::string json_to_string(json_object* obj) {
  * where paths live; it only refuses to sign probes against files the requesting
  * user cannot read.
  *
- * @param caller Identity attested by munge, never claimed by the payload.
+ * @param caller Attested caller identity, never claimed by the payload.
  * @param context Field being validated, used to prefix the error message.
  *        Example: "payload.summary.config_file_path".
  * @param path Path to check.
@@ -530,7 +561,12 @@ int ProbeManagerService::run() {
         static_cast<unsigned>(geteuid()));
   }
 
+#if DATACRUMBS_PROBE_MANAGER_LOCAL
+  DC_LOG_INFO("Datacrumbs probe manager service listening on %s (local mode)",
+              DATACRUMBS_PROBE_MANAGER_SOCKET_PATH);
+#else
   DC_LOG_INFO("Datacrumbs probe manager service listening on %s:%d", host_.c_str(), port_);
+#endif
 
   // Step 3/3: Accept connections and service each on its own thread.
   //
@@ -587,6 +623,47 @@ int ProbeManagerService::run() {
 }
 
 bool ProbeManagerService::initialize_socket() {
+#if DATACRUMBS_PROBE_MANAGER_LOCAL
+  // Local mode: a Unix socket any local user may connect to. Callers are told
+  // apart by their peer credentials, not by who can open the socket.
+  const std::string socket_path = DATACRUMBS_PROBE_MANAGER_SOCKET_PATH;
+  sockaddr_un address{};
+  if (socket_path.size() >= sizeof(address.sun_path)) {
+    DC_LOG_ERROR("Manager socket path is too long: %s", socket_path.c_str());
+    return false;
+  }
+  server_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (server_fd_ < 0) {
+    DC_LOG_ERROR("Failed to create manager Unix socket");
+    return false;
+  }
+  // A socket left by an earlier run would make bind fail; anything else at the
+  // path is not ours to remove.
+  struct stat existing = {};
+  if (lstat(socket_path.c_str(), &existing) == 0) {
+    if (!S_ISSOCK(existing.st_mode)) {
+      DC_LOG_ERROR("%s exists and is not a socket", socket_path.c_str());
+      return false;
+    }
+    unlink(socket_path.c_str());
+  }
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, socket_path.c_str(), socket_path.size() + 1);
+  if (bind(server_fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    DC_LOG_ERROR("Failed to bind manager Unix socket at %s: %s", socket_path.c_str(),
+                 std::strerror(errno));
+    return false;
+  }
+  if (chmod(socket_path.c_str(), 0666) != 0) {
+    DC_LOG_ERROR("Failed to make %s connectable: %s", socket_path.c_str(), std::strerror(errno));
+    return false;
+  }
+  if (listen(server_fd_, 16) != 0) {
+    DC_LOG_ERROR("Failed to listen on manager Unix socket");
+    return false;
+  }
+  return true;
+#else
   server_fd_ = socket(AF_INET, SOCK_STREAM, 0);
   if (server_fd_ < 0) {
     DC_LOG_ERROR("Failed to create manager TCP socket");
@@ -625,6 +702,7 @@ bool ProbeManagerService::initialize_socket() {
   }
 
   return true;
+#endif  // DATACRUMBS_PROBE_MANAGER_LOCAL
 }
 
 void ProbeManagerService::handle_client(int client_fd) const {
@@ -668,16 +746,21 @@ void ProbeManagerService::handle_client(int client_fd) const {
     return;
   }
 
-  // Authenticate before doing any work. The manager serves the whole cluster over
-  // TCP, so the caller's identity comes from a munge credential bound to this
-  // request's payload rather than from anything the request claims about itself.
+  // Authenticate before doing any work, from nothing the request claims about
+  // itself. In cluster mode the manager serves every node over TCP, so the
+  // caller's identity comes from a munge credential bound to this request's
+  // payload; in local mode the kernel reports the peer on the Unix socket.
+  CallerIdentity caller;
+  std::string auth_error;
+#if DATACRUMBS_PROBE_MANAGER_LOCAL
+  if (!identify_peer(client_fd, &caller, &auth_error)) {
+#else
   const std::string credential = json_string_or_empty(request_root, "credential");
   const std::string bound_payload = method == kSignMethod
                                         ? json_string_or_empty(params, "signing_payload")
                                         : json_string_or_empty(params, "state_payload");
-  CallerIdentity caller;
-  std::string auth_error;
   if (!authenticate_caller(credential, bound_payload, &caller, &auth_error)) {
+#endif
     DC_LOG_WARN("Rejected manager RPC (%s): %s", method.c_str(), auth_error.c_str());
     json_object_put(request_root);
     write_all_to_fd(client_fd, build_response(request_id, false, "", auth_error, -32600));
@@ -1088,8 +1171,8 @@ bool ProbeManagerService::validate_signing_payload(const std::string& signing_pa
   }
 
   bool ok = true;
-  // Identity is taken from the munge credential, never from the payload, so every
-  // path check below is evaluated against the caller the kernel and munged agree on.
+  // Identity is attested (munge credential or SO_PEERCRED), never taken from the
+  // payload, so every path check below is evaluated against the real caller.
   const CallerIdentity caller{caller_uid, caller_gid};
   ok = validate_exact_keys(root, {"summary", "categories", "checksum_algorithm"}, {}, "payload",
                            errors) &&

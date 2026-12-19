@@ -14,6 +14,7 @@
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -255,6 +256,28 @@ bool send_runtime_probe_state_to_manager(
     return false;
   }
 
+#if DATACRUMBS_PROBE_MANAGER_LOCAL
+  // Local mode: the manager identifies this (root) server by its peer credentials.
+  const int client_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (client_fd < 0) {
+    if (error != nullptr) {
+      *error = "failed to create manager RPC socket";
+    }
+    return false;
+  }
+  struct sockaddr_un manager_address = {};
+  manager_address.sun_family = AF_UNIX;
+  std::snprintf(manager_address.sun_path, sizeof(manager_address.sun_path), "%s",
+                DATACRUMBS_PROBE_MANAGER_SOCKET_PATH);
+  if (connect(client_fd, reinterpret_cast<struct sockaddr*>(&manager_address),
+              sizeof(manager_address)) != 0) {
+    if (error != nullptr) {
+      *error = "failed to connect to manager for runtime state report";
+    }
+    close(client_fd);
+    return false;
+  }
+#else
   const int client_fd = socket(AF_INET, SOCK_STREAM, 0);
   if (client_fd < 0) {
     if (error != nullptr) {
@@ -298,6 +321,7 @@ bool send_runtime_probe_state_to_manager(
     close(client_fd);
     return false;
   }
+#endif  // DATACRUMBS_PROBE_MANAGER_LOCAL
 
   json_object* request_root = json_object_new_object();
   json_object* params = json_object_new_object();
