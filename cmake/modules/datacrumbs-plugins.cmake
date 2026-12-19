@@ -157,3 +157,29 @@ ${_defines}
   configure_file("${output}.tmp" "${output}" COPYONLY)
   file(REMOVE "${output}.tmp")
 endfunction()
+
+# Includes <dir>/plugin.cmake for each directory in <dirs>. Each plugin.cmake declares its plugin
+# with datacrumbs_add_plugin(); paths in it are relative to its own directory.
+function(datacrumbs_include_plugin_dirs)
+  foreach(_dir IN LISTS ARGN)
+    get_filename_component(
+      _dir
+      "${_dir}"
+      ABSOLUTE
+      BASE_DIR
+      "${CMAKE_SOURCE_DIR}"
+    )
+    if(NOT EXISTS "${_dir}/plugin.cmake")
+      message(
+        FATAL_ERROR "DATACRUMBS_PLUGIN_DIRS: ${_dir} has no plugin.cmake (each plugin directory "
+                    "declares its plugin there with datacrumbs_add_plugin())"
+      )
+    endif()
+    get_property(_before GLOBAL PROPERTY DATACRUMBS_PLUGINS)
+    include("${_dir}/plugin.cmake")
+    get_property(_after GLOBAL PROPERTY DATACRUMBS_PLUGINS)
+    if("${_before}" STREQUAL "${_after}")
+      message(FATAL_ERROR "${_dir}/plugin.cmake did not call datacrumbs_add_plugin()")
+    endif()
+  endforeach()
+endfunction()

@@ -69,6 +69,7 @@ option(DATACRUMBS_ENABLE_OPT "Enable tracing" ON)
 option(DATACRUMBS_TRACE_ALL_PROCESSES_OPT "Trace all processes" OFF)
 option(DATACRUMBS_BPF_PRINT_ENABLE "Enable BPF print" OFF)
 option(DATACRUMBS_PLUGIN_SYS_IO "Build the sys_io example plugin (etc/datacrumbs/plugins/sys_io)" OFF)
+set(DATACRUMBS_PLUGIN_DIRS "" CACHE STRING "Plugin directories to build in, separated by ';'; each has a plugin.cmake")
 set(DATACRUMBS_MODE_STR "TRACE" CACHE STRING "Mode for datacrumbs (TRACE or PROFILE)")
 set_property(CACHE DATACRUMBS_MODE_STR PROPERTY STRINGS TRACE PROFILE)
 
@@ -256,13 +257,12 @@ configure_file("${CMAKE_SOURCE_DIR}/cmake/configure_files/datacrumbs_config.h.in
 # ------------------------------------------------------------------------------
 # Plugins
 # ------------------------------------------------------------------------------
+# Each directory holds a plugin.cmake that calls datacrumbs_add_plugin(); see docs/plugins.rst.
+set(_dc_plugin_dirs ${DATACRUMBS_PLUGIN_DIRS})
 if(DATACRUMBS_PLUGIN_SYS_IO)
-  datacrumbs_add_plugin(
-    NAME sys_io
-    BPF ${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/sys_io/sysio.bpf.c
-    DECODER ${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/sys_io/sysio_decode.cpp
-  )
+  list(PREPEND _dc_plugin_dirs ${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/sys_io)
 endif()
+datacrumbs_include_plugin_dirs(${_dc_plugin_dirs})
 
 datacrumbs_plugin_names(DATACRUMBS_PLUGIN_NAMES)
 if(DATACRUMBS_PLUGIN_NAMES AND NOT DATACRUMBS_MODE EQUAL 1)

@@ -142,8 +142,9 @@ server only. The build gives each plugin an event type,
 `<datacrumbs/server/process/plugin_decoder.h>`. Plugins are supported in
 TRACE mode only.
 
-The in-tree example, `etc/datacrumbs/plugins/sys_io`, is built with
-`-DDATACRUMBS_PLUGIN_SYS_IO=ON`. Its programs still attach automatically to the
+Plugins are added with `-DDATACRUMBS_PLUGIN_DIRS=<dir>[;<dir>...]`, each
+directory holding a `plugin.cmake`; see :doc:`plugins`. The in-tree example,
+`etc/datacrumbs/plugins/sys_io`, is built with `-DDATACRUMBS_PLUGIN_SYS_IO=ON`. Its programs still attach automatically to the
 syscalls named in their `SEC()` sections when `datacrumbs` starts.
 
 How to create your own composition
