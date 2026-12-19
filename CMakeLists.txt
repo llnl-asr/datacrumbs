@@ -540,6 +540,9 @@ add_custom_command(
     VERBATIM
 )
 add_custom_target(datacrumbs_plugin_manifest_json ALL DEPENDS ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT})
+# The objects above are built by datacrumbs_bpf; without this ordering a parallel build runs their
+# rules a second time for this target and leaves the skeleton older than the linked object.
+add_dependencies(datacrumbs_plugin_manifest_json datacrumbs_bpf)
 install(FILES ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}
     DESTINATION "${DATACRUMBS_INSTALL_LIBEXEC}/objects"
 )
