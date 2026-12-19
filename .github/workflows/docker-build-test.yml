@@ -36,6 +36,12 @@ jobs:
             runner: ubuntu-24.04
             flow_name: Build and Flow Test
             flow_id: manager
+          # Single-machine mode: probe manager on a Unix socket, no munge installed.
+          - os_name: ubuntu-24.04
+            runner: ubuntu-24.04
+            flow_name: Local Mode Flow Test
+            flow_id: local
+            datacrumbs_cmake_args: -DDATACRUMBS_PROBE_MANAGER=LOCAL
     runs-on: ${{ matrix.runner }}
 
     steps:
@@ -88,13 +94,14 @@ jobs:
             libjson-c-dev \
             zlib1g-dev \
             libsqlite3-dev \
-            libmunge-dev \
-            munge \
             jq \
             patchelf \
             python3 \
             openmpi-bin \
             libopenmpi-dev
+          if [[ "${{ matrix.flow_id }}" != "local" ]]; then
+            sudo apt-get install -y libmunge-dev munge
+          fi
           if [[ ! -d "/usr/src/linux-headers-$(uname -r)" ]]; then
             sudo apt-get install -y "linux-headers-$(uname -r)" || sudo apt-get install -y linux-headers-generic
           fi
@@ -196,7 +203,8 @@ jobs:
             -DDATACRUMBS_CONFIGURED_TRACE_DIR="${TRACE_DIR}" \
             -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)" \
             -DDATACRUMBS_PLUGIN_SYS_IO=ON \
-            -DDATACRUMBS_PLUGIN_DIRS="${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal"
+            -DDATACRUMBS_PLUGIN_DIRS="${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal" \
+            ${{ matrix.datacrumbs_cmake_args }}
 
       - name: Build datacrumbs
         run: |
@@ -249,6 +257,7 @@ jobs:
           ldd "${probe_exec}" | grep -q "libclang"
 
       - name: Start munge for probe manager authentication
+        if: matrix.flow_id != 'local'
         run: |
           set -euo pipefail
           if [[ ! -s /etc/munge/munge.key ]]; then
