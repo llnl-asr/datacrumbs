@@ -133,8 +133,8 @@ macro(include_dependencies)
     get_filename_component(json-c_LIBRARY_DIR "${json-c_DIR}/../../" ABSOLUTE)
     include_directories(${json-c_INCLUDE_DIR})
     list(APPEND DEPENDENCY_LIBRARY_DIRS ${json-c_LIBRARY_DIR})
-    # Link the imported target so json-c is found wherever its package config points,
-    # not only in the linker's default search path.
+    # Link the imported target so json-c is found wherever its package config points, not only in
+    # the linker's default search path.
     set(DEPENDENCY_LIB ${DEPENDENCY_LIB} json-c::json-c)
   else()
     message(FATAL_ERROR "-- [${UPPER_PROJECT_NAME}] json-c is needed for ${PROJECT_NAME} build")
