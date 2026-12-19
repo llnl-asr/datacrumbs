@@ -415,6 +415,9 @@ foreach(BPF_SRC_FILE ${DATACRUMBS_BPF_EXTRA_SOURCES})
     get_filename_component(BPF_SRC_NAME ${BPF_SRC_FILE} NAME_WE)
     set(BPF_OBJ_FILE "${CMAKE_LIBEXEC_OUTPUT_DIRECTORY}/server/bpf/objects/${BPF_SRC_NAME}.o")
 
+    # clang writes the headers each object includes to a depfile, so an edit to any
+    # of them (generated ones such as vmlinux.h and datacrumbs_config.h included)
+    # rebuilds the object, the linked object and the skeleton on the next build.
     add_custom_command(
         OUTPUT ${BPF_OBJ_FILE}
         COMMAND ${CMAKE_COMMAND} -E cmake_echo_color --cyan "Compiling BPF object: ${BPF_OBJ_FILE} (timed)"
@@ -423,9 +426,11 @@ foreach(BPF_SRC_FILE ${DATACRUMBS_BPF_EXTRA_SOURCES})
         -D__TARGET_ARCH_${DATACRUMBS_ARCH}
         -Wall -g -O2
         ${DATACRUMBS_BPF_INCLUDE_FLAGS}
+        -MD -MF ${BPF_OBJ_FILE}.d -MT ${BPF_OBJ_FILE}
         -c ${BPF_SRC_FILE}
         -o ${BPF_OBJ_FILE}
-        DEPENDS ${BPF_SRC_FILE} ${DATACRUMBS_CUSTOM_BPF_PLUGIN_FILES} vmlinux_header
+        DEPENDS ${BPF_SRC_FILE} ${DATACRUMBS_CUSTOM_BPF_PLUGIN_FILES} ${VMLINUX_HEADER}
+        DEPFILE ${BPF_OBJ_FILE}.d
         COMMENT "Compiling BPF object: ${BPF_OBJ_FILE} (timed)"
         VERBATIM
     )
@@ -436,11 +441,6 @@ foreach(BPF_SRC_FILE ${DATACRUMBS_BPF_EXTRA_SOURCES})
 endforeach()
 
 string(REPLACE ";" " " DATACRUMBS_BPF_OBJECTS_STR "${DATACRUMBS_BPF_OBJECTS}")
-
-add_custom_target(datacrumbs_bpf_force_clean
-    COMMAND ${CMAKE_COMMAND} -E rm -f ${DATACRUMBS_BPF_OBJECTS} ${BPF_OUTPUT} ${BPF_SKEL_OUTPUT}
-    COMMENT "Removing stale BPF objects and skeleton before rebuild"
-)
 
 # Link all object files into a single object file
 add_custom_command(
@@ -455,7 +455,6 @@ add_custom_command(
 add_custom_target(datacrumbs_bpf ALL DEPENDS ${BPF_OUTPUT})
 
 add_dependencies(datacrumbs_bpf vmlinux_header)
-add_dependencies(datacrumbs_bpf datacrumbs_bpf_force_clean)
 
 # Generate Skeleton header for Datacrumbs
 set(BPF_SKEL_OUTPUT ${CMAKE_BINARY_DIR}/include/datacrumbs/server/bpf/datacrumbs.skel.h)
