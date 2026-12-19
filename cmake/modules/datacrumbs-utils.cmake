@@ -476,8 +476,11 @@ macro(find_system_details)
 
   # Detect kernel headers path if not set or empty
   if(NOT DEFINED DATACRUMBS_KERNEL_HEADERS_PATH OR DATACRUMBS_KERNEL_HEADERS_PATH STREQUAL "")
-    set(_kernel_headers_candidates "/usr/src/${DATACRUMBS_KERNEL_UNAME_R}"
-                                   "/usr/src/kernels/${DATACRUMBS_KERNEL_UNAME_R}"
+    # /usr/src/<release> (generic), /usr/src/kernels/<release> (RHEL family) and
+    # /usr/src/linux-headers-<release> (Debian and Ubuntu).
+    set(_kernel_headers_candidates
+        "/usr/src/${DATACRUMBS_KERNEL_UNAME_R}" "/usr/src/kernels/${DATACRUMBS_KERNEL_UNAME_R}"
+        "/usr/src/linux-headers-${DATACRUMBS_KERNEL_UNAME_R}"
     )
     set(DATACRUMBS_KERNEL_HEADERS_PATH "")
 
@@ -491,7 +494,7 @@ macro(find_system_details)
     if(DATACRUMBS_KERNEL_HEADERS_PATH STREQUAL "")
       message(
         WARNING
-          "[${UPPER_PROJECT_NAME}] Kernel headers not found for ${DATACRUMBS_UNAME_R} in /usr/src or /usr/src/kernels."
+          "[${UPPER_PROJECT_NAME}] Kernel headers not found for ${DATACRUMBS_KERNEL_UNAME_R} (looked in ${_kernel_headers_candidates}). Set DATACRUMBS_KERNEL_HEADERS_PATH."
       )
     endif()
   endif()
