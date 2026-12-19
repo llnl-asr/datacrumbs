@@ -44,7 +44,7 @@ Each entry defines one logical probe group, for example:
 - a kernel symbol set
 - a userspace library symbol set
 - a USDT provider
-- a custom probe bundle
+- custom probes: programs of a plugin built into DataCrumbs
 
 Minimal example
 ===============
@@ -118,34 +118,43 @@ USDT probes
 Custom probes
 -------------
 
-Custom probe bundles can still be described in YAML for probe generation:
+A custom probe attaches programs of a plugin built into DataCrumbs (see
+:doc:`plugins`) to the functions you name:
 
 .. code-block:: yaml
 
     capture_probes:
-      - name: custom1
+      - name: cufile
         probe: custom
         type: custom
-        file: /path/to/custom.bpf.c
-        probes: /path/to/probes.json
-        process_header: /path/to/custom_process.h
-        event_type: 2
+        plugin: my_cufile
+        targets:
+          - {program: cufile_read_entry, function: cuFileRead, binary: "auto:libcufile.so.0"}
+          - {program: cufile_read_exit, function: cuFileRead, binary: "auto:libcufile.so.0", ret: true}
 
-Custom probes come from plugins built into DataCrumbs. A plugin is a set of
-BPF sources, compiled as their own objects and linked into
-`datacrumbs.bpf.o`, plus a userspace decoder compiled into the `datacrumbs`
-server only. The build gives each plugin an event type,
-`DATACRUMBS_PLUGIN_TYPE_<NAME>` in the generated
-`<datacrumbs/plugins/plugin_types.h>`, which its BPF code writes to
-`event->type`; the decoder registers for the plugin by name with
-`DATACRUMBS_REGISTER_DECODER(<name>, fn)` from
-`<datacrumbs/server/process/plugin_decoder.h>`. Plugins are supported in
-TRACE mode only.
+Each target names a program of the plugin and the function it attaches to.
+How it attaches follows from the program's ``SEC()``: ``kprobe`` and
+``kretprobe`` programs attach to a kernel function (module symbols included),
+``ksyscall`` and ``kretsyscall`` programs to a syscall, and ``uprobe`` and
+``uretprobe`` programs to a function in ``binary``, which only they take.
+``ret: true`` attaches the program as a return probe.
 
-Plugins are added with `-DDATACRUMBS_PLUGIN_DIRS=<dir>[;<dir>...]`, each
-directory holding a `plugin.cmake`; see :doc:`plugins`. The in-tree example,
-`etc/datacrumbs/plugins/sys_io`, is built with `-DDATACRUMBS_PLUGIN_SYS_IO=ON`. Its programs still attach automatically to the
-syscalls named in their `SEC()` sections when `datacrumbs` starts.
+``binary`` is an absolute path, or ``auto:<soname>``: the probe configurator
+then looks the library up with ``ldconfig`` and in the usual CUDA locations
+(``$CUDA_HOME``, ``/usr/local/cuda``) and writes the path it finds into the
+probe file.
+
+Each function is one event in the trace, with the probe's ``name`` as its
+category: all targets with the same ``function`` share its event id, so an
+entry program and its exit program report as one event. The signing service
+checks that the plugin is built into this install, that every program belongs
+to it and attaches the way the target asks, and that the caller can read each
+``binary``. When a target cannot attach on a node (its library or kernel module
+is not there), ``datacrumbs`` records the function as invalid for that node and
+runs without it.
+
+``etc/datacrumbs/plugins/sys_io/capture.yaml`` is the entry for the in-tree
+``sys_io`` plugin (built with ``-DDATACRUMBS_PLUGIN_SYS_IO=ON``).
 
 How to create your own composition
 ==================================

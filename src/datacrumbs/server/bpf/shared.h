@@ -25,18 +25,20 @@ enum datacrumbs_runtime_probe_kind_t {
   DATACRUMBS_RUNTIME_PROBE_KIND_UPROBE = 2,
   DATACRUMBS_RUNTIME_PROBE_KIND_SYSCALL = 3,
   DATACRUMBS_RUNTIME_PROBE_KIND_USDT = 4,
+  /// Plugin program attached at run time for a custom probe target.
+  DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM = 5,
 };
 
 /*
- * Event types: generic events carry their probe kind (above) in `type`; plugin
+ * Event types: generic events carry their probe kind (above, except CUSTOM) in `type`; plugin
  * events carry DATACRUMBS_PLUGIN_TYPE_<NAME> from plugin_types.h. Plugin types
  * start at DATACRUMBS_PLUGIN_TYPE_BASE, so the two ranges never meet.
  */
 #ifdef __cplusplus
-static_assert(DATACRUMBS_RUNTIME_PROBE_KIND_USDT < DATACRUMBS_PLUGIN_TYPE_BASE,
+static_assert(DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM < DATACRUMBS_PLUGIN_TYPE_BASE,
               "runtime probe kinds must stay below DATACRUMBS_PLUGIN_TYPE_BASE");
 #else
-_Static_assert(DATACRUMBS_RUNTIME_PROBE_KIND_USDT < DATACRUMBS_PLUGIN_TYPE_BASE,
+_Static_assert(DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM < DATACRUMBS_PLUGIN_TYPE_BASE,
                "runtime probe kinds must stay below DATACRUMBS_PLUGIN_TYPE_BASE");
 #endif
 

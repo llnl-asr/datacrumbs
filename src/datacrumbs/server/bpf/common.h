@@ -164,6 +164,19 @@ resolve_event_config(u64 attach_cookie) {
 }
 
 /**
+ * @brief Event id of the probe target this program was attached for.
+ *
+ * Plugin programs are attached at run time with a cookie, like the generic
+ * programs; the runtime stores the event id for that cookie in
+ * event_arg_config_map. Returns 0 when the program was attached without a
+ * known cookie, in which case it should report nothing.
+ */
+static inline __attribute__((always_inline)) u64 datacrumbs_cookie_event_id(void* ctx) {
+  const struct runtime_event_config_t* config = resolve_event_config(bpf_get_attach_cookie(ctx));
+  return config == NULL ? 0 : config->event_id;
+}
+
+/**
  * @brief Get reusable per-cpu scratch value entry.
  */
 static inline __attribute__((always_inline)) struct fn_value_t* get_scratch_fn_value(void) {

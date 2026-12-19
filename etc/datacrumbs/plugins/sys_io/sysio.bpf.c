@@ -19,10 +19,13 @@ struct {
   __type(value, struct string_t);
 } sysio_fname_scratch SEC(".maps");
 
-#define USER_EVENT_ID_START 100000
+// Programs have bare ksyscall/kretsyscall sections: the runtime attaches them to the syscalls a
+// custom probe names, with an attach cookie that carries the event id
+// (datacrumbs_cookie_event_id). The entry and exit program of one syscall get the same cookie.
 
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int sysio_fd_init(u64 event_id, int fd) {
+  if (event_id == 0) return 0;  // attached without a known cookie
   struct fn_key_t key = {};
   key.event_id = event_id;
   u64 start_ts;
@@ -48,6 +51,7 @@ static inline __attribute__((always_inline)) int sysio_fd_init(u64 event_id, int
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs* ctx,
                                                                  u64 event_id) {
+  if (event_id == 0) return 0;  // attached without a known cookie
   u64 te = bpf_ktime_get_ns();
   struct fn_key_t key = {};
   key.event_id = event_id;
@@ -96,6 +100,7 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_regs* ctx,
                                                                      u64 event_id) {
+  if (event_id == 0) return 0;  // attached without a known cookie
   u64 te = bpf_ktime_get_ns();
   struct fn_key_t key = {};
   key.event_id = event_id;
@@ -143,6 +148,7 @@ static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_r
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int sysio_open_entry(struct pt_regs* ctx, u64 event_id,
                                                                   const char* filename) {
+  if (event_id == 0) return 0;  // attached without a known cookie
   struct fn_key_t key = {};
   key.event_id = event_id;
   u64 start_ts;
@@ -185,6 +191,7 @@ static inline __attribute__((always_inline)) int sysio_open_entry(struct pt_regs
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs* ctx,
                                                                  u64 event_id) {
+  if (event_id == 0) return 0;  // attached without a known cookie
   u64 te = bpf_ktime_get_ns();
   struct fn_key_t key = {};
   key.event_id = event_id;
@@ -226,180 +233,180 @@ static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs*
 }
 #endif
 
-SEC("ksyscall/openat")
+SEC("ksyscall")
 int BPF_KSYSCALL(openat_entry, int dfd, const char* filename, int flags) {
-  return sysio_open_entry(ctx, USER_EVENT_ID_START + 0, filename);
+  return sysio_open_entry(ctx, datacrumbs_cookie_event_id(ctx), filename);
 }
 
-SEC("kretsyscall/openat")
+SEC("kretsyscall")
 int BPF_KRETPROBE(openat_exit) {
-  return sysio_open_exit(ctx, USER_EVENT_ID_START + 0);
+  return sysio_open_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
 
-SEC("ksyscall/read")
+SEC("ksyscall")
 int BPF_KSYSCALL(read_entry, int fd, void* data, u64 count) {
-  return sysio_fd_init(USER_EVENT_ID_START + 1, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/read")
+SEC("kretsyscall")
 int BPF_KRETPROBE(read_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 1);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/write")
+SEC("ksyscall")
 int BPF_KSYSCALL(write_entry, int fd, const void* data, u64 count) {
-  return sysio_fd_init(USER_EVENT_ID_START + 2, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/write")
+SEC("kretsyscall")
 int BPF_KRETPROBE(write_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 2);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/close")
+SEC("ksyscall")
 int BPF_KSYSCALL(close_entry, int fd) {
-  return sysio_fd_init(USER_EVENT_ID_START + 3, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/close")
+SEC("kretsyscall")
 int BPF_KRETPROBE(close_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 3);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/fallocate")
+SEC("ksyscall")
 int BPF_KSYSCALL(fallocate_entry, int fd, int mode, int offset, int len) {
-  return sysio_fd_init(USER_EVENT_ID_START + 4, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/fallocate")
+SEC("kretsyscall")
 int BPF_KRETPROBE(fallocate_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 4);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/fdatasync")
+SEC("ksyscall")
 int BPF_KSYSCALL(fdatasync_entry, int fd) {
-  return sysio_fd_init(USER_EVENT_ID_START + 5, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/fdatasync")
+SEC("kretsyscall")
 int BPF_KRETPROBE(fdatasync_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 5);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/flock")
+SEC("ksyscall")
 int BPF_KSYSCALL(flock_entry, int fd, int cmd) {
-  return sysio_fd_init(USER_EVENT_ID_START + 6, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/flock")
+SEC("kretsyscall")
 int BPF_KRETPROBE(flock_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 6);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/fsync")
+SEC("ksyscall")
 int BPF_KSYSCALL(fsync_entry, int fd) {
-  return sysio_fd_init(USER_EVENT_ID_START + 7, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/fsync")
+SEC("kretsyscall")
 int BPF_KRETPROBE(fsync_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 7);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/ftruncate")
+SEC("ksyscall")
 int BPF_KSYSCALL(ftruncate_entry, int fd, int length) {
-  return sysio_fd_init(USER_EVENT_ID_START + 8, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/ftruncate")
+SEC("kretsyscall")
 int BPF_KRETPROBE(ftruncate_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 8);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/lseek")
+SEC("ksyscall")
 int BPF_KSYSCALL(lseek_entry, int fd, int offset, int whence) {
-  return sysio_fd_init(USER_EVENT_ID_START + 9, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/lseek")
+SEC("kretsyscall")
 int BPF_KRETPROBE(lseek_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 9);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/pread64")
+SEC("ksyscall")
 int BPF_KSYSCALL(pread64_entry, int fd, void* buf, u64 count, u64 pos) {
-  return sysio_fd_init(USER_EVENT_ID_START + 10, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/pread64")
+SEC("kretsyscall")
 int BPF_KRETPROBE(pread64_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 10);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
 
-SEC("ksyscall/preadv")
+SEC("ksyscall")
 int BPF_KSYSCALL(preadv_entry, int fd, u64 buf, u64 vlen, u64 pos_l, u64 pos_h) {
-  return sysio_fd_init(USER_EVENT_ID_START + 11, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/preadv")
+SEC("kretsyscall")
 int BPF_KRETPROBE(preadv_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 11);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/preadv2")
+SEC("ksyscall")
 int BPF_KSYSCALL(preadv2_entry, int fd, u64 buf, u64 vlen, u64 pos_l, u64 pos_h, u64 flags) {
-  return sysio_fd_init(USER_EVENT_ID_START + 12, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/preadv2")
+SEC("kretsyscall")
 int BPF_KRETPROBE(preadv2_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 12);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/pwrite64")
+SEC("ksyscall")
 int BPF_KSYSCALL(pwrite64_entry, int fd, const void* data, u64 count, u64 pos) {
-  return sysio_fd_init(USER_EVENT_ID_START + 13, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/pwrite64")
+SEC("kretsyscall")
 int BPF_KRETPROBE(pwrite64_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 13);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/pwritev")
+SEC("ksyscall")
 int BPF_KSYSCALL(pwritev_entry, int fd, u64 vec, u64 vlen) {
-  return sysio_fd_init(USER_EVENT_ID_START + 14, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/pwritev")
+SEC("kretsyscall")
 int BPF_KRETPROBE(pwritev_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 14);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/pwritev2")
+SEC("ksyscall")
 int BPF_KSYSCALL(pwritev2_entry, int fd, u64 buf, u64 vlen, u64 pos_l, u64 pos_h, u64 flags) {
-  return sysio_fd_init(USER_EVENT_ID_START + 15, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/pwritev2")
+SEC("kretsyscall")
 int BPF_KRETPROBE(pwritev2_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 15);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/readahead")
+SEC("ksyscall")
 int BPF_KSYSCALL(readahead_entry, int fd, u64 offset, u64 count) {
-  return sysio_fd_init(USER_EVENT_ID_START + 16, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/readahead")
+SEC("kretsyscall")
 int BPF_KRETPROBE(readahead_exit) {
-  return sysio_metadata_exit(ctx, USER_EVENT_ID_START + 16);
+  return sysio_metadata_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/readv")
+SEC("ksyscall")
 int BPF_KSYSCALL(readv_entry, int fd, u64 vec, u64 vlen) {
-  return sysio_fd_init(USER_EVENT_ID_START + 17, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/readv")
+SEC("kretsyscall")
 int BPF_KRETPROBE(readv_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 17);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
-SEC("ksyscall/writev")
+SEC("ksyscall")
 int BPF_KSYSCALL(writev_entry, int fd, u64 vec, u64 vlen) {
-  return sysio_fd_init(USER_EVENT_ID_START + 18, fd);
+  return sysio_fd_init(datacrumbs_cookie_event_id(ctx), fd);
 }
-SEC("kretsyscall/writev")
+SEC("kretsyscall")
 int BPF_KRETPROBE(writev_exit) {
-  return sysio_data_exit(ctx, USER_EVENT_ID_START + 18);
+  return sysio_data_exit(ctx, datacrumbs_cookie_event_id(ctx));
 }
 
-SEC("ksyscall/open")
+SEC("ksyscall")
 int BPF_KSYSCALL(open_entry, const char* filename, int flags, int mode) {
-  sysio_open_entry(ctx, USER_EVENT_ID_START + 19, filename);
+  sysio_open_entry(ctx, datacrumbs_cookie_event_id(ctx), filename);
   return 0;
 }
-SEC("kretsyscall/open")
+SEC("kretsyscall")
 int BPF_KRETPROBE(open_exit, struct pt_regs* regs) {
-  sysio_open_exit(ctx, USER_EVENT_ID_START + 19);
+  sysio_open_exit(ctx, datacrumbs_cookie_event_id(ctx));
   return 0;
 }
 
-SEC("ksyscall/openat2")
+SEC("ksyscall")
 int BPF_KSYSCALL(openat2_entry, int dfd, const char* filename, int flags) {
-  sysio_open_entry(ctx, USER_EVENT_ID_START + 20, filename);
+  sysio_open_entry(ctx, datacrumbs_cookie_event_id(ctx), filename);
   return 0;
 }
-SEC("kretsyscall/openat2")
+SEC("kretsyscall")
 int BPF_KRETPROBE(openat2_exit) {
-  sysio_open_exit(ctx, USER_EVENT_ID_START + 20);
+  sysio_open_exit(ctx, datacrumbs_cookie_event_id(ctx));
   return 0;
 }

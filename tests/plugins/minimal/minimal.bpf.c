@@ -8,9 +8,8 @@
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
 SEC("kprobe")
 int BPF_KPROBE(minimal_kprobe_entry) {
-  const struct runtime_event_config_t* config = resolve_event_config(bpf_get_attach_cookie(ctx));
-  if (config == NULL) return 0;
-  const u64 event_id = config->event_id;
+  const u64 event_id = datacrumbs_cookie_event_id(ctx);
+  if (event_id == 0) return 0;
   struct fn_key_t key = {};
   key.event_id = event_id;
   u64 start_ts = 0;

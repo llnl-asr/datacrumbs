@@ -3,6 +3,7 @@
 
 // Internal headers
 #include <datacrumbs/common/enumerations.h>
+#include <datacrumbs/common/plugin_manifest.h>
 #include <datacrumbs/common/runtime_configuration_manager.h>
 #include <datacrumbs/common/singleton.h>
 #include <datacrumbs/server/process/event_processor.h>
@@ -90,6 +91,8 @@ static unsigned int runtime_probe_kind(datacrumbs::ProbeType probe_type) {
       return DATACRUMBS_RUNTIME_PROBE_KIND_SYSCALL;
     case datacrumbs::ProbeType::USDT:
       return DATACRUMBS_RUNTIME_PROBE_KIND_USDT;
+    case datacrumbs::ProbeType::CUSTOM:
+      return DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM;
     default:
       return 0;
   }
@@ -157,6 +160,93 @@ static int populate_event_arg_config(
     return -1;
   }
   return 0;
+}
+
+/**
+ * @brief Keep the skeleton from attaching plugin programs that custom probes attach at run time.
+ *
+ * A program with a full SEC() target (for example "ksyscall/read") would otherwise be attached
+ * twice: once by datacrumbs_bpf__attach() without a cookie and once here with one.
+ */
+static void disable_autoattach_for_custom_targets(datacrumbs::EventProcessor* event_processor,
+                                                  struct datacrumbs_bpf* skel) {
+  for (const auto& probe : event_processor->configManager_->runtime_probes) {
+    auto custom = std::dynamic_pointer_cast<datacrumbs::CustomProbe>(probe);
+    if (!custom) continue;
+    for (const auto& target : custom->targets) {
+      auto* prog = bpf_object__find_program_by_name(skel->obj, target.program.c_str());
+      if (prog != nullptr) {
+        bpf_program__set_autoattach(prog, false);
+      }
+    }
+  }
+}
+
+/**
+ * @brief Attach one plugin program for a custom probe target, with @p cookie.
+ * @param error Set to the reason when attaching fails.
+ * @return The link, or nullptr on failure.
+ */
+static struct bpf_link* attach_custom_target(struct datacrumbs_bpf* skel,
+                                             const datacrumbs::CustomProbe& probe,
+                                             const datacrumbs::CustomProbeTarget& target,
+                                             uint64_t cookie, std::string* error) {
+  auto* prog = bpf_object__find_program_by_name(skel->obj, target.program.c_str());
+  if (prog == nullptr) {
+    *error = "program '" + target.program + "' is not in this build (plugin '" + probe.plugin +
+             "' not built in?)";
+    return nullptr;
+  }
+  bool section_is_return = false;
+  const std::string section = bpf_program__section_name(prog);
+  const auto kind = datacrumbs::custom_attach_kind(section, &section_is_return);
+  if (!kind.has_value()) {
+    *error = "program '" + target.program + "' has section '" + section +
+             "', which run-time attach does not support";
+    return nullptr;
+  }
+  const bool retprobe = target.ret || section_is_return;
+  struct bpf_link* link = nullptr;
+  switch (*kind) {
+    case datacrumbs::CustomAttachKind::KPROBE: {
+      struct bpf_kprobe_opts opts = {};
+      opts.sz = sizeof(opts);
+      opts.bpf_cookie = cookie;
+      opts.retprobe = retprobe;
+      link = bpf_program__attach_kprobe_opts(prog, target.function.c_str(), &opts);
+      break;
+    }
+    case datacrumbs::CustomAttachKind::KSYSCALL: {
+      struct bpf_ksyscall_opts opts = {};
+      opts.sz = sizeof(opts);
+      opts.bpf_cookie = cookie;
+      opts.retprobe = retprobe;
+      const std::string syscall_name = normalize_syscall_name_for_attach(target.function);
+      link = bpf_program__attach_ksyscall(prog, syscall_name.c_str(), &opts);
+      break;
+    }
+    case datacrumbs::CustomAttachKind::UPROBE: {
+      if (target.binary.empty()) {
+        *error = "uprobe program '" + target.program + "' has no binary";
+        return nullptr;
+      }
+      struct bpf_uprobe_opts opts = {};
+      opts.sz = sizeof(opts);
+      opts.bpf_cookie = cookie;
+      opts.retprobe = retprobe;
+      opts.func_name = target.function.c_str();
+      link = bpf_program__attach_uprobe_opts(prog, -1, target.binary.c_str(), 0, &opts);
+      break;
+    }
+  }
+  const long err = libbpf_get_error(link);
+  if (link == nullptr || err != 0) {
+    *error = "attaching '" + target.program + "' to '" + target.function + "'" +
+             (target.binary.empty() ? std::string() : " in " + target.binary) +
+             " failed: " + std::strerror(err != 0 ? static_cast<int>(-err) : errno);
+    return nullptr;
+  }
+  return link;
 }
 
 static int attach_runtime_probes(datacrumbs::EventProcessor* event_processor,
@@ -372,6 +462,47 @@ static int attach_runtime_probes(datacrumbs::EventProcessor* event_processor,
         config_manager->record_successful_runtime_probe(probe, function_name);
         runtime_probe_state_updated = true;
         total_attached += 2;
+      } else if (probe->type == datacrumbs::ProbeType::CUSTOM) {
+        // Attach every plugin program targeting this function with the function's cookie, so
+        // entry and exit programs report one event. All or nothing: a function whose targets
+        // cannot all attach (a library or kernel module absent on this node) is recorded as
+        // invalid and the run continues without it.
+        auto custom = std::dynamic_pointer_cast<datacrumbs::CustomProbe>(probe);
+        const auto targets = custom ? custom->targetsFor(function_name)
+                                    : std::vector<const datacrumbs::CustomProbeTarget*>{};
+        const int requested = targets.empty() ? 1 : static_cast<int>(targets.size());
+        total_requested += requested;
+        if (targets.empty()) {
+          DC_LOG_WARN("Custom probe %s.%s has no targets", probe->name.c_str(),
+                      function_name.c_str());
+          total_failed += requested;
+          continue;
+        }
+        if (populate_event_arg_config(event_arg_config_fd, current_cookie, *event_id, probe->type,
+                                      function_name, probe->getNewPidSource(function_name),
+                                      probe->getArgSpecs(function_name)) != 0) {
+          total_failed += requested;
+          continue;
+        }
+        std::vector<struct bpf_link*> links;
+        std::string error;
+        for (const auto* target : targets) {
+          auto* link = attach_custom_target(skel, *custom, *target, current_cookie, &error);
+          if (link == nullptr) break;
+          links.push_back(link);
+        }
+        if (links.size() != targets.size()) {
+          for (auto* link : links) bpf_link__destroy(link);
+          DC_LOG_WARN("Custom probe %s.%s (plugin %s) not attached: %s", probe->name.c_str(),
+                      function_name.c_str(), custom->plugin.c_str(), error.c_str());
+          config_manager->record_invalid_runtime_probe(probe, function_name);
+          runtime_probe_state_updated = true;
+          total_failed += requested;
+          continue;
+        }
+        config_manager->record_successful_runtime_probe(probe, function_name);
+        runtime_probe_state_updated = true;
+        total_attached += requested;
       } else {
         DC_LOG_WARN("Skipping unsupported runtime probe type %d for %s",
                     static_cast<int>(probe->type), probe->name.c_str());
@@ -406,6 +537,7 @@ static int main_process(datacrumbs::EventProcessor* event_processor) {
     return 1;
   }
 
+  disable_autoattach_for_custom_targets(event_processor, skel);
   err = datacrumbs_bpf__attach(skel);
   if (err) {
     DC_LOG_ERROR("Failed to attach BPF skeleton: %d", err);

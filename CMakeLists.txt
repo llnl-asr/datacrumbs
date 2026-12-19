@@ -167,6 +167,7 @@ set(DATACRUMBS_SYSTEM_CONFIGURATION_DEFINE_KEYS
     DATACRUMBS_INSTALL_DATA_DIR
     DATACRUMBS_INSTALL_MODULES_DIR
     DATACRUMBS_INSTALL_PROBE_OBJECTS_DIR
+    DATACRUMBS_PLUGIN_MANIFEST
     DATACRUMBS_CLIENT_LIB
     DATACRUMBS_JOB_SCHEDULER
     DATACRUMBS_JOB_ID_VAR
@@ -193,6 +194,8 @@ set(DATACRUMBS_INSTALL_LIBEXEC_DIR "${DATACRUMBS_INSTALL_LIBEXEC}")
 set(DATACRUMBS_INSTALL_ETC_DIR "${DATACRUMBS_INSTALL_SYSCONFDIR}")
 set(DATACRUMBS_INSTALL_MODULES_DIR "${DATACRUMBS_INSTALL_ETC_MODULESDIR}")
 set(DATACRUMBS_INSTALL_PROBE_OBJECTS_DIR "${DATACRUMBS_INSTALL_LIBEXEC}/objects")
+# Plugins and their BPF programs in this install; see src/datacrumbs/common/plugin_manifest.h.
+set(DATACRUMBS_PLUGIN_MANIFEST "${DATACRUMBS_INSTALL_PROBE_OBJECTS_DIR}/plugins.json")
 
 set(DATACRUMBS_SYSTEM_CONFIGURATION_DEFINES "")
 foreach(_dc_key IN LISTS DATACRUMBS_SYSTEM_CONFIGURATION_DEFINE_KEYS)
@@ -306,6 +309,7 @@ set(DATACRUMBS_PUBLIC_COMMON_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/data_structures.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/enumerations.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/logging.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/plugin_manifest.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/probe_file.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/singleton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/typedefs.h
@@ -467,16 +471,24 @@ endforeach()
 # below; their decoders are added to the server executable further down.
 set(DATACRUMBS_PLUGIN_DECODER_SOURCES "")
 set(DATACRUMBS_PLUGIN_INCLUDE_DIRS "")
+set(DATACRUMBS_PLUGIN_MANIFEST_ARGS "")
+set(DATACRUMBS_PLUGIN_OBJECTS "")
 foreach(_dc_plugin IN LISTS DATACRUMBS_PLUGIN_NAMES)
     get_property(_dc_plugin_bpf GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_BPF)
     get_property(_dc_plugin_decoder GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_DECODER)
     get_property(_dc_plugin_includes GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_INCLUDE_DIRS)
+    string(TOUPPER "${_dc_plugin}" _dc_plugin_upper)
+    set(_dc_plugin_objs "")
     foreach(_dc_src IN LISTS _dc_plugin_bpf)
         get_filename_component(_dc_src_name ${_dc_src} NAME_WE)
         set(_dc_obj "${CMAKE_LIBEXEC_OUTPUT_DIRECTORY}/server/bpf/objects/plugin_${_dc_plugin}_${_dc_src_name}.o")
         datacrumbs_compile_bpf_object(${_dc_src} ${_dc_obj} ${_dc_plugin_includes})
         list(APPEND DATACRUMBS_BPF_OBJECTS ${_dc_obj})
+        list(APPEND _dc_plugin_objs ${_dc_obj})
     endforeach()
+    list(APPEND DATACRUMBS_PLUGIN_OBJECTS ${_dc_plugin_objs})
+    list(APPEND DATACRUMBS_PLUGIN_MANIFEST_ARGS ${_dc_plugin} ${DATACRUMBS_PLUGIN_TYPE_${_dc_plugin_upper}}
+         ${_dc_plugin_objs} --)
     list(APPEND DATACRUMBS_PLUGIN_DECODER_SOURCES ${_dc_plugin_decoder})
     list(APPEND DATACRUMBS_PLUGIN_INCLUDE_DIRS ${_dc_plugin_includes})
 endforeach()
@@ -494,6 +506,24 @@ add_custom_command(
 )
 
 add_custom_target(datacrumbs_bpf ALL DEPENDS ${BPF_OUTPUT})
+
+# Plugin manifest: each plugin's programs and their sections, read by the probe manager to check
+# custom probe targets before it signs them.
+add_executable(datacrumbs_plugin_manifest
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/manager/plugin_manifest_main.cpp)
+target_link_libraries(datacrumbs_plugin_manifest ${DEPENDENCY_LIB})
+set(DATACRUMBS_PLUGIN_MANIFEST_OUTPUT ${CMAKE_LIBEXEC_OUTPUT_DIRECTORY}/objects/plugins.json)
+add_custom_command(
+    OUTPUT ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}
+    COMMAND datacrumbs_plugin_manifest ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT} ${BPF_OUTPUT} ${DATACRUMBS_PLUGIN_MANIFEST_ARGS}
+    DEPENDS datacrumbs_plugin_manifest ${BPF_OUTPUT} ${DATACRUMBS_PLUGIN_OBJECTS}
+    COMMENT "Writing plugin manifest ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}"
+    VERBATIM
+)
+add_custom_target(datacrumbs_plugin_manifest_json ALL DEPENDS ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT})
+install(FILES ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}
+    DESTINATION "${DATACRUMBS_INSTALL_LIBEXEC}/objects"
+)
 
 add_dependencies(datacrumbs_bpf vmlinux_header)
 

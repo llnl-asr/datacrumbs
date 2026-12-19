@@ -6,6 +6,7 @@
 #include <arpa/inet.h>
 #include <datacrumbs/common/enumerations.h>
 #include <datacrumbs/common/logging.h>
+#include <datacrumbs/common/plugin_manifest.h>
 #include <datacrumbs/common/probe_file.h>
 #include <datacrumbs/datacrumbs_config.h>
 #include <grp.h>
@@ -29,6 +30,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -937,6 +939,139 @@ bool ProbeManagerService::report_runtime_probe_state(const std::string& state_pa
   return persist_runtime_probe_state_payload(state_payload, error);
 }
 
+/**
+ * @brief Check a custom probe's plugin and targets against the installed plugin manifest.
+ *
+ * The signature is what lets a root server attach these programs, so every target must name a
+ * program of the declared plugin that this install was built with, attach the way its BPF section
+ * allows, carry a binary only for uprobes (one the caller can read), and belong to a function the
+ * probe declares. Each declared function needs at least one target.
+ */
+static bool validate_custom_probe(
+    json_object* probe, const std::string& context, const CallerIdentity& caller,
+    const std::map<std::string, datacrumbs::PluginManifestEntry>& manifest,
+    const std::string& manifest_error, std::vector<std::string>* errors) {
+  bool ok = true;
+  json_object* plugin_obj = nullptr;
+  if (!json_object_object_get_ex(probe, "plugin", &plugin_obj) ||
+      json_object_get_type(plugin_obj) != json_type_string ||
+      std::string(json_object_get_string(plugin_obj)).empty()) {
+    errors->push_back(context + ".plugin must be a non-empty string");
+    return false;
+  }
+  const std::string plugin = json_object_get_string(plugin_obj);
+  if (!manifest_error.empty()) {
+    errors->push_back(context + ": " + manifest_error);
+    return false;
+  }
+  const auto plugin_it = manifest.find(plugin);
+  if (plugin_it == manifest.end()) {
+    errors->push_back(context + ".plugin '" + plugin + "' is not built into this datacrumbs");
+    return false;
+  }
+
+  std::unordered_set<std::string> declared_functions;
+  json_object* functions_obj = nullptr;
+  if (json_object_object_get_ex(probe, "functions", &functions_obj) &&
+      json_object_get_type(functions_obj) == json_type_array) {
+    const int count = json_object_array_length(functions_obj);
+    for (int f = 0; f < count; ++f) {
+      json_object* entry = json_object_array_get_idx(functions_obj, f);
+      if (entry != nullptr && json_object_get_type(entry) == json_type_string) {
+        declared_functions.insert(json_object_get_string(entry));
+      }
+    }
+  }
+
+  json_object* targets_obj = nullptr;
+  if (!json_object_object_get_ex(probe, "targets", &targets_obj) ||
+      json_object_get_type(targets_obj) != json_type_array ||
+      json_object_array_length(targets_obj) == 0) {
+    errors->push_back(context + ".targets must be a non-empty array");
+    return false;
+  }
+  std::unordered_set<std::string> targeted_functions;
+  const int target_count = json_object_array_length(targets_obj);
+  for (int t = 0; t < target_count; ++t) {
+    json_object* target = json_object_array_get_idx(targets_obj, t);
+    const std::string target_context = context + ".targets[" + std::to_string(t) + "]";
+    if (target == nullptr || json_object_get_type(target) != json_type_object) {
+      errors->push_back(target_context + " must be an object");
+      ok = false;
+      continue;
+    }
+    if (!validate_exact_keys(target, {"program", "function"}, {"binary", "ret"}, target_context,
+                             errors)) {
+      ok = false;
+    }
+    json_object* program_obj = nullptr;
+    json_object* function_obj = nullptr;
+    if (!json_object_object_get_ex(target, "program", &program_obj) ||
+        !json_object_object_get_ex(target, "function", &function_obj) ||
+        json_object_get_type(program_obj) != json_type_string ||
+        json_object_get_type(function_obj) != json_type_string) {
+      errors->push_back(target_context + ".program and .function must be strings");
+      ok = false;
+      continue;
+    }
+    const std::string program = json_object_get_string(program_obj);
+    const std::string function = json_object_get_string(function_obj);
+    if (!key_exists(declared_functions, function)) {
+      errors->push_back(target_context + ".function '" + function +
+                        "' is not declared in .functions");
+      ok = false;
+    }
+    targeted_functions.insert(function);
+
+    json_object* ret_obj = nullptr;
+    if (json_object_object_get_ex(target, "ret", &ret_obj) &&
+        json_object_get_type(ret_obj) != json_type_boolean) {
+      errors->push_back(target_context + ".ret must be a boolean");
+      ok = false;
+    }
+
+    const auto program_it = plugin_it->second.programs.find(program);
+    if (program_it == plugin_it->second.programs.end()) {
+      errors->push_back(target_context + ".program '" + program + "' is not a program of plugin '" +
+                        plugin + "'");
+      ok = false;
+      continue;
+    }
+    bool section_is_return = false;
+    const auto kind = datacrumbs::custom_attach_kind(program_it->second, &section_is_return);
+    if (!kind.has_value()) {
+      errors->push_back(target_context + ".program '" + program + "' has section '" +
+                        program_it->second + "', which cannot be attached at run time");
+      ok = false;
+      continue;
+    }
+    json_object* binary_obj = nullptr;
+    const bool has_binary = json_object_object_get_ex(target, "binary", &binary_obj);
+    if (*kind == datacrumbs::CustomAttachKind::UPROBE) {
+      if (!has_binary || json_object_get_type(binary_obj) != json_type_string ||
+          json_object_get_string(binary_obj)[0] != '/') {
+        errors->push_back(target_context + ".binary must be an absolute path for uprobe program '" +
+                          program + "'");
+        ok = false;
+      } else {
+        validate_path_access_for_caller(caller, target_context + ".binary",
+                                        json_object_get_string(binary_obj), errors, &ok);
+      }
+    } else if (has_binary) {
+      errors->push_back(target_context + ".binary is only allowed for uprobe programs ('" +
+                        program + "' has section '" + program_it->second + "')");
+      ok = false;
+    }
+  }
+  for (const auto& function : declared_functions) {
+    if (!key_exists(targeted_functions, function)) {
+      errors->push_back(context + ".functions['" + function + "'] has no target");
+      ok = false;
+    }
+  }
+  return ok;
+}
+
 bool ProbeManagerService::validate_signing_payload(const std::string& signing_payload,
                                                    uid_t caller_uid, gid_t caller_gid,
                                                    std::vector<std::string>* errors) const {
@@ -1026,6 +1161,10 @@ bool ProbeManagerService::validate_signing_payload(const std::string& signing_pa
     // Functions are counted across every category: the runtime enforces the same
     // ceiling when the file is loaded, so a payload above it could never be used.
     int total_function_count = 0;
+    // Read on first use: only payloads with custom probes need the plugin manifest.
+    bool manifest_loaded = false;
+    std::map<std::string, datacrumbs::PluginManifestEntry> plugin_manifest;
+    std::string plugin_manifest_error;
     for (int i = 0; i < probe_count; ++i) {
       json_object* probe = json_object_array_get_idx(categories, i);
       const std::string context = "payload.categories[" + std::to_string(i) + "]";
@@ -1064,10 +1203,8 @@ bool ProbeManagerService::validate_signing_payload(const std::string& signing_pa
         required_keys.insert("binary_path");
         required_keys.insert("provider");
       } else if (probe_type == datacrumbs::ProbeType::CUSTOM) {
-        required_keys.insert("bpf_path");
-        required_keys.insert("start_event_id");
-        required_keys.insert("process_header");
-        required_keys.insert("event_type");
+        required_keys.insert("plugin");
+        required_keys.insert("targets");
       }
       ok = validate_exact_keys(probe, required_keys, optional_keys, context, errors) && ok;
 
@@ -1193,35 +1330,14 @@ bool ProbeManagerService::validate_signing_payload(const std::string& signing_pa
         }
       }
       if (probe_type == datacrumbs::ProbeType::CUSTOM) {
-        json_object* value = nullptr;
-        if (!json_object_object_get_ex(probe, "bpf_path", &value) ||
-            json_object_get_type(value) != json_type_string ||
-            std::string(json_object_get_string(value)).empty()) {
-          errors->push_back(context + ".bpf_path must be a non-empty string");
-          ok = false;
-        } else {
-          validate_path_access_for_caller(caller, context + ".bpf_path",
-                                          json_object_get_string(value), errors, &ok);
+        if (!manifest_loaded) {
+          plugin_manifest =
+              datacrumbs::load_plugin_manifest(DATACRUMBS_PLUGIN_MANIFEST, &plugin_manifest_error);
+          manifest_loaded = true;
         }
-        if (!json_object_object_get_ex(probe, "process_header", &value) ||
-            json_object_get_type(value) != json_type_string ||
-            std::string(json_object_get_string(value)).empty()) {
-          errors->push_back(context + ".process_header must be a non-empty string");
-          ok = false;
-        } else {
-          validate_path_access_for_caller(caller, context + ".process_header",
-                                          json_object_get_string(value), errors, &ok);
-        }
-        if (!json_object_object_get_ex(probe, "start_event_id", &value) ||
-            json_object_get_type(value) != json_type_int) {
-          errors->push_back(context + ".start_event_id must be an integer");
-          ok = false;
-        }
-        if (!json_object_object_get_ex(probe, "event_type", &value) ||
-            json_object_get_type(value) != json_type_int) {
-          errors->push_back(context + ".event_type must be an integer");
-          ok = false;
-        }
+        ok = validate_custom_probe(probe, context, caller, plugin_manifest, plugin_manifest_error,
+                                   errors) &&
+             ok;
       }
     }
   }

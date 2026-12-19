@@ -465,63 +465,102 @@ struct USDTProbe : public Probe {
 };
 
 /**
- * @brief Probe definition for custom BPF-based probes.
+ * @brief One place a plugin program is attached for a custom probe.
+ *
+ * How it attaches follows from the program's BPF section: `uprobe`/`uretprobe`
+ * programs need @c binary; `kprobe`/`kretprobe` and `ksyscall`/`kretsyscall`
+ * programs attach by @c function and take no binary. @c ret (or a `kret*` /
+ * `uret*` section) attaches it as a return probe.
+ */
+struct CustomProbeTarget {
+  std::string program;   ///< BPF program name in the plugin. Example: "cufile_read_entry".
+  std::string function;  ///< Symbol to attach to; also names the event. Example: "cuFileRead".
+  std::string binary;    ///< Absolute library path for uprobes; empty otherwise.
+  bool ret = false;      ///< Attach as a return probe.
+
+  json_object* toJson() const {
+    json_object* j = json_object_new_object();
+    json_object_object_add(j, "program", json_object_new_string(program.c_str()));
+    json_object_object_add(j, "function", json_object_new_string(function.c_str()));
+    if (!binary.empty()) {
+      json_object_object_add(j, "binary", json_object_new_string(binary.c_str()));
+    }
+    json_object_object_add(j, "ret", json_object_new_boolean(ret));
+    return j;
+  }
+
+  static CustomProbeTarget fromJson(const json_object* j) {
+    CustomProbeTarget t;
+    json_object* value = nullptr;
+    if (json_object_object_get_ex(j, "program", &value)) t.program = json_object_get_string(value);
+    if (json_object_object_get_ex(j, "function", &value))
+      t.function = json_object_get_string(value);
+    if (json_object_object_get_ex(j, "binary", &value)) t.binary = json_object_get_string(value);
+    if (json_object_object_get_ex(j, "ret", &value)) t.ret = json_object_get_boolean(value);
+    return t;
+  }
+};
+
+/**
+ * @brief Probe that attaches programs of a plugin built into DataCrumbs.
+ *
+ * @c functions lists each distinct target function once. Each function is one
+ * event: all targets with that function share its event id and attach cookie,
+ * so an entry program and its exit program report as one event.
  */
 struct CustomProbe : public Probe {
  public:
   CustomProbe(const CustomProbe& other)
-      : Probe(other),
-        bpf_path(other.bpf_path),
-        start_event_id(other.start_event_id),
-        process_header(other.process_header),
-        event_type(other.event_type) {
+      : Probe(other), plugin(other.plugin), targets(other.targets) {
     DC_LOG_TRACE("CustomProbe copy constructor called");
   }
-  CustomProbe()
-      : Probe(ProbeType::CUSTOM), bpf_path(), start_event_id(), process_header(), event_type(1) {
+  CustomProbe() : Probe(ProbeType::CUSTOM), plugin(), targets() {
     DC_LOG_TRACE("CustomProbe constructor called");
   }
-  std::string bpf_path;        // Path to the BPF program
-  uint64_t start_event_id;     // Starting event ID for the probe
-  std::string process_header;  // Header file for the process
-  uint64_t event_type;         // Event type for the probe
+  std::string plugin;                      ///< Plugin name, as in its plugin.cmake.
+  std::vector<CustomProbeTarget> targets;  ///< Where its programs attach.
 
-  // Validates the Custom probe's configuration
+  /** @brief Targets attached for @p function_name, in declaration order. */
+  std::vector<const CustomProbeTarget*> targetsFor(const std::string& function_name) const {
+    std::vector<const CustomProbeTarget*> result;
+    for (const auto& target : targets) {
+      if (target.function == function_name) result.push_back(&target);
+    }
+    return result;
+  }
+
   bool validate() const override {
     DC_LOG_TRACE("CustomProbe::validate called");
     if (!Probe::validate()) return false;
-    if (bpf_path.empty()) {
-      DC_LOG_DEBUG("CustomProbe bpf_path is empty");
+    if (plugin.empty()) {
+      DC_LOG_DEBUG("CustomProbe %s has no plugin", name.c_str());
       return false;
     }
-    if (start_event_id == 0) {
-      DC_LOG_DEBUG("CustomProbe start_event_id is not set");
+    if (targets.empty()) {
+      DC_LOG_DEBUG("CustomProbe %s has no targets", name.c_str());
       return false;
     }
-    if (process_header.empty()) {
-      DC_LOG_DEBUG("CustomProbe process_header is empty");
-      return false;
+    for (const auto& target : targets) {
+      if (target.program.empty() || target.function.empty()) {
+        DC_LOG_DEBUG("CustomProbe %s has a target without program or function", name.c_str());
+        return false;
+      }
     }
-    if (event_type == 0) {
-      DC_LOG_DEBUG("CustomProbe event_type is not set");
-      return false;
-    }
-    DC_LOG_DEBUG("CustomProbe validated successfully: %s", name.c_str());
     return true;
   }
 
-  // Serializes the USDT probe to a JSON object
   json_object* toJson(bool include_functions = true) const override {
     DC_LOG_TRACE("CustomProbe::toJson called");
     json_object* j = Probe::toJson(include_functions);
-    json_object_object_add(j, "bpf_path", json_object_new_string(bpf_path.c_str()));
-    json_object_object_add(j, "start_event_id", json_object_new_int64(start_event_id));
-    json_object_object_add(j, "process_header", json_object_new_string(process_header.c_str()));
-    json_object_object_add(j, "event_type", json_object_new_int64(event_type));
+    json_object_object_add(j, "plugin", json_object_new_string(plugin.c_str()));
+    json_object* jtargets = json_object_new_array();
+    for (const auto& target : targets) {
+      json_object_array_add(jtargets, target.toJson());
+    }
+    json_object_object_add(j, "targets", jtargets);
     return j;
   }
 
-  // Deserializes a Custom probe from a JSON object
   static CustomProbe fromJson(const json_object* j) {
     DC_LOG_TRACE("CustomProbe::fromJson called");
     CustomProbe p;
@@ -531,17 +570,18 @@ struct CustomProbe : public Probe {
     p.functions = base.functions;
     p.function_arguments = base.function_arguments;
 
-    json_object* bpf_obj = json_object_object_get(j, "bpf_path");
-    if (bpf_obj) p.bpf_path = json_object_get_string(bpf_obj);
-
-    json_object* start_event_id_obj = json_object_object_get(j, "start_event_id");
-    if (start_event_id_obj) p.start_event_id = json_object_get_int64(start_event_id_obj);
-
-    json_object* process_header_obj = json_object_object_get(j, "process_header");
-    if (process_header_obj) p.process_header = json_object_get_string(process_header_obj);
-    json_object* event_type_obj = json_object_object_get(j, "event_type");
-    if (event_type_obj) p.event_type = json_object_get_int64(event_type_obj);
-
+    json_object* value = nullptr;
+    if (json_object_object_get_ex(j, "plugin", &value)) p.plugin = json_object_get_string(value);
+    if (json_object_object_get_ex(j, "targets", &value) &&
+        json_object_get_type(value) == json_type_array) {
+      const int len = json_object_array_length(value);
+      for (int i = 0; i < len; ++i) {
+        json_object* target = json_object_array_get_idx(value, i);
+        if (target && json_object_get_type(target) == json_type_object) {
+          p.targets.push_back(CustomProbeTarget::fromJson(target));
+        }
+      }
+    }
     return p;
   }
 };
@@ -645,22 +685,20 @@ class USDTCaptureProbe : public CaptureProbe {
   std::string provider;     // USDT provider name
 };
 
+/**
+ * @brief Host-configuration entry for a custom (plugin) probe set.
+ *
+ * Mirrors CustomProbe, except that a target's binary may still be written as
+ * "auto:<soname>"; the probe configurator resolves it to an absolute path
+ * before the probe is signed.
+ */
 class CustomCaptureProbe : public CaptureProbe {
  public:
-  CustomCaptureProbe()
-      : CaptureProbe(CaptureType::CUSTOM),
-        bpf_file(),
-        probe_file(),
-        start_event_id(100000),
-        process_header(),
-        event_type(1) {
+  CustomCaptureProbe() : CaptureProbe(CaptureType::CUSTOM), plugin(), targets() {
     DC_LOG_TRACE("CustomCaptureProbe constructor called");
   }
-  std::string bpf_file;        // Path to the custom bpf file
-  std::string probe_file;      // Path to the custom probe file
-  uint64_t start_event_id;     // Starting event ID for the probe
-  std::string process_header;  // Header file for the process
-  uint64_t event_type;         // Event type for the probe
+  std::string plugin;                      ///< Plugin name, as in its plugin.cmake.
+  std::vector<CustomProbeTarget> targets;  ///< Targets as written in the host YAML.
 };
 
 }  // namespace datacrumbs

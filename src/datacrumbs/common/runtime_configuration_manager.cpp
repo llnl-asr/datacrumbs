@@ -159,6 +159,7 @@ bool is_supported_runtime_probe_type(ProbeType type) {
     case ProbeType::UPROBE:
     case ProbeType::SYSCALLS:
     case ProbeType::USDT:
+    case ProbeType::CUSTOM:
       return true;
     default:
       return false;
@@ -185,6 +186,10 @@ InvalidProbeBucket invalid_probe_bucket(const std::shared_ptr<Probe>& probe) {
         return {"usdt", ""};
       }
       return {"usdt", usdt->binary_path + "\n" + usdt->provider};
+    }
+    case ProbeType::CUSTOM: {
+      const auto custom = std::dynamic_pointer_cast<CustomProbe>(probe);
+      return {"custom", custom ? custom->plugin : ""};
     }
     default:
       return {"unknown", ""};

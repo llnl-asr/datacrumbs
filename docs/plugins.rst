@@ -6,6 +6,11 @@ A plugin adds BPF programs of its own, with their own event struct, to a
 DataCrumbs build, together with the userspace code that turns those events into
 trace records. Plugins can live outside the DataCrumbs source tree.
 
+A plugin's programs do not choose where they attach. A custom probe in the
+host configuration names the targets (see :doc:`composability`), and
+``datacrumbs`` attaches the programs there when it starts, the same way it
+attaches its generic probes.
+
 Plugins work in TRACE mode only (``DATACRUMBS_MODE_STR=TRACE``, the default).
 
 A plugin directory
@@ -55,6 +60,11 @@ working plugin; CI builds both.
 Configure fails if a directory has no ``plugin.cmake``, if two plugins share a
 name, or if a plugin is configured in PROFILE mode.
 
+The build also writes the plugin manifest, installed as
+``libexec/datacrumbs/objects/plugins.json``: each plugin with its event type
+and its programs with their ``SEC()`` names. The signing service reads it to
+check custom probes before it signs them.
+
 Event types
 ===========
 
@@ -98,9 +108,19 @@ BPF programs
 
 Include ``<datacrumbs/server/bpf/common.h>`` for the shared maps (``output``,
 ``pid_map``, ``event_arg_config_map``, ...) and helpers (``need_tracing``,
-``resolve_event_config``, ``DATACRUMBS_RB_RESERVE``, ...). Programs run in the
-same BPF object as the core programs, so map names must not clash with theirs
-or with other plugins'.
+``datacrumbs_cookie_event_id``, ``DATACRUMBS_RB_RESERVE``, ...). Programs run
+in the same BPF object as the core programs, so program and map names must not
+clash with theirs or with other plugins'. Custom probes refer to programs by
+name.
+
+Give each program a bare section, without a target: ``SEC("kprobe")``,
+``SEC("kretprobe")``, ``SEC("ksyscall")``, ``SEC("kretsyscall")``,
+``SEC("uprobe")`` or ``SEC("uretprobe")``. ``datacrumbs`` attaches it with an
+attach cookie for the target's function; ``datacrumbs_cookie_event_id(ctx)``
+returns that function's event id, or 0 when the program was attached some
+other way, in which case it should report nothing. Programs with a full
+section (``SEC("kprobe/vfs_read")``) are attached there at start without a
+cookie, unless a custom probe names them.
 
 .. code-block:: c
 
@@ -109,14 +129,16 @@ or with other plugins'.
 
     SEC("kprobe")
     int BPF_KPROBE(my_plugin_entry) {
-      const struct runtime_event_config_t* config =
-          resolve_event_config(bpf_get_attach_cookie(ctx));
-      if (config == NULL) return 0;
+      const u64 event_id = datacrumbs_cookie_event_id(ctx);
+      if (event_id == 0) return 0;
       ...
       event->type = DATACRUMBS_PLUGIN_TYPE_MY_PLUGIN;
-      event->event_id = config->event_id;
+      event->event_id = event_id;
       ...
     }
+
+An entry and an exit program targeting the same function share the cookie, so
+they see the same event id; key per-call state on it, as ``sys_io`` does.
 
 Decoders
 ========
