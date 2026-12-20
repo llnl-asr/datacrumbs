@@ -115,18 +115,18 @@ int EventProcessor::handle_event(void* data, size_t data_sz) {
 #else
   struct profile_key_t* event = (profile_key_t*)((counter_event_t*)data)->key;
 #endif
-  unsigned int pid = event->id;
+  unsigned int tid = event->id;  // lower 32 bits of bpf_get_current_pid_tgid(): the thread id
 
   // Skip empty identity payloads to avoid emitting malformed trace entries.
-  if (pid == 0) {
-    DC_LOG_DEBUG("handle_event: pid is 0, skipping event");
+  if (tid == 0) {
+    DC_LOG_DEBUG("handle_event: tid is 0, skipping event");
     return 0;
   }
   auto it = configManager_->category_map.find(event->event_id);
   if (it != configManager_->category_map.end()) {
     const auto& [probe_name, function_name] = it->second;
     // Print event info to stdout for debugging
-    DC_LOG_DEBUG("%-6u  %-6llu  %s.%s", pid, event->event_id, probe_name.c_str(),
+    DC_LOG_DEBUG("%-6u  %-6llu  %s.%s", tid, event->event_id, probe_name.c_str(),
                  function_name.c_str());
     // Resolve writer instance and route event to the appropriate payload converter.
     auto writer = datacrumbs::Singleton<datacrumbs::ChromeWriter>::get_instance();

@@ -92,7 +92,7 @@ before it knows which plugin the event belongs to:
 
     struct my_plugin_event_t {
       unsigned int type;            /* DATACRUMBS_PLUGIN_TYPE_MY_PLUGIN */
-      unsigned long long id;        /* bpf_get_current_pid_tgid() */
+      unsigned long long id;        /* bpf_get_current_pid_tgid(): pid << 32 | tid */
       unsigned long long event_id;  /* names the event in the trace */
       unsigned long long ts;
       unsigned long long dur;
