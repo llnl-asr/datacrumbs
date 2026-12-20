@@ -312,7 +312,9 @@ jobs:
           # Targets reached through symlinks to libc: an auto: soname that is a link (found
           # through CUDA_HOME/lib64, as CUDA libraries are) and an explicit path to a link. The
           # probe manager refuses a binary whose last component is a symlink, so the
-          # configurator must write the real file.
+          # configurator must write the real file. The functions are fread_unlocked and
+          # fwrite_unlocked (same arguments as fread/fwrite) because the configurator keeps each
+          # function in one category only, and sys_io has fread and fwrite.
           link_dir="${RUNNER_TEMP}/datacrumbs-links"
           libc_real="$(readlink -f /lib/x86_64-linux-gnu/libc.so.6)"
           test -f "${libc_real}"
@@ -325,10 +327,10 @@ jobs:
               type: custom
               plugin: sys_io
               targets:
-                - {program: fread_entry, function: fread, binary: "auto:libdclink.so.6"}
-                - {program: fread_exit, function: fread, binary: "auto:libdclink.so.6", ret: true}
-                - {program: fwrite_entry, function: fwrite, binary: "${link_dir}/libc-link.so.6"}
-                - {program: fwrite_exit, function: fwrite, binary: "${link_dir}/libc-link.so.6", ret: true}
+                - {program: fread_entry, function: fread_unlocked, binary: "auto:libdclink.so.6"}
+                - {program: fread_exit, function: fread_unlocked, binary: "auto:libdclink.so.6", ret: true}
+                - {program: fwrite_entry, function: fwrite_unlocked, binary: "${link_dir}/libc-link.so.6"}
+                - {program: fwrite_exit, function: fwrite_unlocked, binary: "${link_dir}/libc-link.so.6", ret: true}
           EOF_LINK
           cat "${CONFIG_YAML}"
           rm -f "${PROBE_FILE}"
@@ -481,7 +483,7 @@ jobs:
           libc = ctypes.CDLL("libc.so.6")
           libc.fopen.restype = ctypes.c_void_p
           libc.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-          for name in ("fread", "fwrite"):
+          for name in ("fread", "fwrite", "fread_unlocked", "fwrite_unlocked"):
               fn = getattr(libc, name)
               fn.restype = ctypes.c_size_t
               fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
@@ -490,9 +492,10 @@ jobs:
           src = libc.fopen(path.encode(), b"rb")
           dst = libc.fopen((path + ".stdio").encode(), b"wb")
           assert src and dst
-          for _ in range(4):
-              assert libc.fread(buf, 4096, mib // 4096, src) == mib // 4096
-              assert libc.fwrite(buf, 4096, mib // 4096, dst) == mib // 4096
+          for read, write in ((libc.fread, libc.fwrite), (libc.fread_unlocked, libc.fwrite_unlocked)):
+              for _ in range(4):
+                  assert read(buf, 4096, mib // 4096, src) == mib // 4096
+                  assert write(buf, 4096, mib // 4096, dst) == mib // 4096
           libc.fclose(src)
           libc.fclose(dst)
           EOF_PY
@@ -502,7 +505,7 @@ jobs:
             echo "offset/stdio workload failed with status ${stdio_status}"
             exit "${stdio_status}"
           fi
-          test "$(wc -c <"${OUT_FILE}.stdio")" = "4194304"
+          test "$(wc -c <"${OUT_FILE}.stdio")" = "8388608"
 
           sleep 5
           "${INSTALL_PREFIX}/bin/datacrumbs_service_wrapper" stop "${JOB_ID}" "${service_user}" "${PROBE_FILE}"
@@ -561,9 +564,9 @@ jobs:
             sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
               grep '"cat":"sys_io_link"' || true
           }
-          link_fread="$(link_lines | grep -c '"name":"fread"' || true)"
-          link_fwrite="$(link_lines | grep -c '"name":"fwrite"' || true)"
-          echo "sys_io_link fread: ${link_fread}, fwrite: ${link_fwrite}"
+          link_fread="$(link_lines | grep -c '"name":"fread_unlocked"' || true)"
+          link_fwrite="$(link_lines | grep -c '"name":"fwrite_unlocked"' || true)"
+          echo "sys_io_link fread_unlocked: ${link_fread}, fwrite_unlocked: ${link_fwrite}"
           test "${link_fread}" -gt 0
           test "${link_fwrite}" -gt 0
           # The target on a missing libc symbol was skipped, not fatal.
