@@ -507,6 +507,52 @@ jobs:
           fi
           test "$(wc -c <"${OUT_FILE}.stdio")" = "8388608"
 
+          # pread64 from the main thread (at 9 MiB) and from a second thread (at 8 MiB); the ids are
+          # checked against the trace's pid/tid in the next step. Tracing is enabled per thread by
+          # datacrumbs_start (the preload constructor runs it on the main thread only), so the
+          # second thread calls it, and datacrumbs_stop, itself.
+          set +e
+          timeout --signal=TERM --kill-after=10s 60s \
+            "${INSTALL_PREFIX}/bin/datacrumbs_wrap" python3 - "${OUT_FILE}" <<'EOF_PY'
+          import ctypes
+          import json
+          import os
+          import sys
+          import threading
+
+          client = ctypes.CDLL(None)  # libdatacrumbs_client.so, preloaded by datacrumbs_wrap
+          path = sys.argv[1]
+          mib = 1 << 20
+          fd = os.open(path, os.O_RDONLY)
+          ids = {"pid": os.getpid(), "main": threading.get_native_id()}
+
+          def reads(offset):
+              for _ in range(4):
+                  assert len(os.pread(fd, mib, offset)) == mib
+
+          def worker():
+              ids["worker"] = threading.get_native_id()
+              client.datacrumbs_start()
+              reads(8 * mib)
+              client.datacrumbs_stop()
+
+          t = threading.Thread(target=worker)
+          t.start()
+          t.join()
+          reads(9 * mib)
+          os.close(fd)
+          assert ids["pid"] == ids["main"] != ids["worker"]
+          with open(path + ".ids", "w") as f:
+              json.dump(ids, f)
+          print("thread workload ids:", ids)
+          EOF_PY
+          thread_status=$?
+          set -e
+          if [[ "${thread_status}" -ne 0 ]]; then
+            echo "thread workload failed with status ${thread_status}"
+            exit "${thread_status}"
+          fi
+
           sleep 5
           "${INSTALL_PREFIX}/bin/datacrumbs_service_wrapper" stop "${JOB_ID}" "${service_user}" "${PROBE_FILE}"
           trap - EXIT
@@ -569,6 +615,36 @@ jobs:
           echo "sys_io_link fread_unlocked: ${link_fread}, fwrite_unlocked: ${link_fwrite}"
           test "${link_fread}" -gt 0
           test "${link_fwrite}" -gt 0
+          # pid is the process id and tid the thread id: the second thread's pread64 calls (offset
+          # 8 MiB) carry pid = process, tid = that thread; the main thread's (9 MiB) pid = tid.
+          cat >"${RUNNER_TEMP}/check_pid_tid.py" <<'EOF_PY'
+          import json
+          import sys
+
+          ids = json.load(open(sys.argv[1]))
+          pid, main, worker = ids["pid"], ids["main"], ids["worker"]
+          by_offset = {8 << 20: [], 9 << 20: []}
+          for line in sys.stdin:
+              line = line.strip().rstrip(",")
+              if not line.startswith("{"):
+                  continue
+              try:
+                  event = json.loads(line)
+              except ValueError:
+                  continue
+              args = event.get("args", {})
+              if event.get("name") == "pread64" and args.get("offset") in by_offset:
+                  if event.get("pid") in (pid, worker):
+                      by_offset[args["offset"]].append((event["pid"], event["tid"]))
+          print("ids:", ids)
+          print("pread64 (pid, tid) at 8 MiB (worker):", by_offset[8 << 20])
+          print("pread64 (pid, tid) at 9 MiB (main):", by_offset[9 << 20])
+          assert by_offset[8 << 20] and by_offset[9 << 20], "thread workload events missing"
+          assert all(e == (pid, worker) for e in by_offset[8 << 20]), "worker events: pid/tid wrong"
+          assert all(e == (pid, main) for e in by_offset[9 << 20]), "main events: pid/tid wrong"
+          EOF_PY
+          sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+            python3 "${RUNNER_TEMP}/check_pid_tid.py" "${OUT_FILE}.ids"
           # The target on a missing libc symbol was skipped, not fatal.
           sudo grep -rh "sys_io_missing" "${LOG_DIR}" | head -n 5 || true
           sudo grep -rq "Custom probe sys_io_missing.datacrumbs_ci_no_such_symbol (plugin sys_io) not attached" "${LOG_DIR}"
