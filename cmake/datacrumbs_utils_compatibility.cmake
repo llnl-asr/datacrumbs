@@ -2,4 +2,4 @@
 # branches need the matching datacrumbs-utils branch (custom probes with plugin and targets). Set
 # this back to llnl/datacrumbs-utils before these changes go upstream.
 set(DATACRUMBS_UTILS_COMPATIBLE_REPOSITORY "izzet/datacrumbs-utils")
-set(DATACRUMBS_UTILS_COMPATIBLE_REF "feat/local-mode")
+set(DATACRUMBS_UTILS_COMPATIBLE_REF "fix/auto-realpath")

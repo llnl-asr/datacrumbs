@@ -309,13 +309,34 @@ jobs:
                 - {program: fread_entry, function: datacrumbs_ci_no_such_symbol, binary: "auto:libc.so.6"}
                 - {program: fread_exit, function: datacrumbs_ci_no_such_symbol, binary: "auto:libc.so.6", ret: true}
           EOF_MISSING
+          # Targets reached through symlinks to libc: an auto: soname that is a link (found
+          # through CUDA_HOME/lib64, as CUDA libraries are) and an explicit path to a link. The
+          # probe manager refuses a binary whose last component is a symlink, so the
+          # configurator must write the real file.
+          link_dir="${RUNNER_TEMP}/datacrumbs-links"
+          libc_real="$(readlink -f /lib/x86_64-linux-gnu/libc.so.6)"
+          test -f "${libc_real}"
+          mkdir -p "${link_dir}/lib64"
+          ln -sfn "${libc_real}" "${link_dir}/lib64/libdclink.so.6"
+          ln -sfn "${libc_real}" "${link_dir}/libc-link.so.6"
+          cat >> "${CONFIG_YAML}" <<EOF_LINK
+            - name: sys_io_link
+              probe: custom
+              type: custom
+              plugin: sys_io
+              targets:
+                - {program: fread_entry, function: fread, binary: "auto:libdclink.so.6"}
+                - {program: fread_exit, function: fread, binary: "auto:libdclink.so.6", ret: true}
+                - {program: fwrite_entry, function: fwrite, binary: "${link_dir}/libc-link.so.6"}
+                - {program: fwrite_exit, function: fwrite, binary: "${link_dir}/libc-link.so.6", ret: true}
+          EOF_LINK
           cat "${CONFIG_YAML}"
           rm -f "${PROBE_FILE}"
           probe_dir="$(dirname "${PROBE_FILE}")"
           fallback_probe_file=""
 
           set +e
-          probe_output="$("${INSTALL_PREFIX}/bin/datacrumbs_probe_configurator" "${CONFIG_YAML}" "${PROBE_FILE}" 2>&1)"
+          probe_output="$(CUDA_HOME="${link_dir}" "${INSTALL_PREFIX}/bin/datacrumbs_probe_configurator" "${CONFIG_YAML}" "${PROBE_FILE}" 2>&1)"
           probe_status=$?
           set -e
           printf '%s\n' "${probe_output}"
@@ -352,6 +373,19 @@ jobs:
           else
             test -s "${PROBE_FILE}"
           fi
+
+          # The symlinked targets are written as the real libc file.
+          zcat -f "${PROBE_FILE}" | python3 -c '
+          import json, os, sys
+          real = sys.argv[1]
+          doc = json.load(sys.stdin)
+          targets = [t for c in doc["categories"] if c.get("name") == "sys_io_link" for t in c["targets"]]
+          print("sys_io_link targets:", json.dumps(targets))
+          assert len(targets) == 4, "expected 4 sys_io_link targets"
+          for t in targets:
+              assert t["binary"] == real, t["binary"] + " is not " + real
+              assert not os.path.islink(t["binary"]), t["binary"] + " is a symlink"
+          ' "${libc_real}"
 
           set +x
 
@@ -522,6 +556,16 @@ jobs:
           test "${offset_events}" -gt 0
           test "${fread_events}" -gt 0
           test "${fwrite_events}" -gt 0
+          # Calls through libc reach the targets signed through symlinks.
+          link_lines() {
+            sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+              grep '"cat":"sys_io_link"' || true
+          }
+          link_fread="$(link_lines | grep -c '"name":"fread"' || true)"
+          link_fwrite="$(link_lines | grep -c '"name":"fwrite"' || true)"
+          echo "sys_io_link fread: ${link_fread}, fwrite: ${link_fwrite}"
+          test "${link_fread}" -gt 0
+          test "${link_fwrite}" -gt 0
           # The target on a missing libc symbol was skipped, not fatal.
           sudo grep -rh "sys_io_missing" "${LOG_DIR}" | head -n 5 || true
           sudo grep -rq "Custom probe sys_io_missing.datacrumbs_ci_no_such_symbol (plugin sys_io) not attached" "${LOG_DIR}"
