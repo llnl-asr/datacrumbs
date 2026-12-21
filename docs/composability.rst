@@ -131,10 +131,20 @@ Custom probe bundles can still be described in YAML for probe generation:
         process_header: /path/to/custom_process.h
         event_type: 2
 
-Custom probe plugin headers are currently scaffolded statically in the source
-tree. The active default custom sys-io include remains commented out in the BPF
-aggregator, so custom entries are part of probe generation, but not the default
-runtime build path unless the site wires them in.
+Custom probes come from plugins built into DataCrumbs. A plugin is a set of
+BPF sources, compiled as their own objects and linked into
+`datacrumbs.bpf.o`, plus a userspace decoder compiled into the `datacrumbs`
+server only. The build gives each plugin an event type,
+`DATACRUMBS_PLUGIN_TYPE_<NAME>` in the generated
+`<datacrumbs/plugins/plugin_types.h>`, which its BPF code writes to
+`event->type`; the decoder registers for the plugin by name with
+`DATACRUMBS_REGISTER_DECODER(<name>, fn)` from
+`<datacrumbs/server/process/plugin_decoder.h>`. Plugins are supported in
+TRACE mode only.
+
+The in-tree example, `etc/datacrumbs/plugins/sys_io`, is built with
+`-DDATACRUMBS_PLUGIN_SYS_IO=ON`. Its programs still attach automatically to the
+syscalls named in their `SEC()` sections when `datacrumbs` starts.
 
 How to create your own composition
 ==================================

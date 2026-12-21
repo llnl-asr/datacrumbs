@@ -1,0 +1,159 @@
+# DataCrumbs plugins: BPF programs plus a userspace decoder, built into one DataCrumbs build.
+#
+# datacrumbs_add_plugin() records a plugin. Once all plugins are recorded, the top-level
+# CMakeLists.txt calls datacrumbs_generate_plugin_types_header() and compiles each plugin's BPF
+# sources as objects of their own, linked with the core BPF objects by `bpftool gen object`, and
+# adds each plugin's decoder sources to the server executable only.
+
+# Event types below this value belong to generic probes (their probe kind); plugins get this value
+# and up, one per plugin, in plugin-name order.
+set(DATACRUMBS_PLUGIN_TYPE_BASE 16)
+
+#[=======================================================================[.rst:
+datacrumbs_add_plugin
+---------------------
+
+::
+
+  datacrumbs_add_plugin(NAME <name>
+                        BPF <source>...
+                        [DECODER <source>...]
+                        [INCLUDE_DIRS <dir>...])
+
+``NAME``
+  Plugin name: lower case letters, digits and ``_``, starting with a letter. It names the plugin's
+  event type (``DATACRUMBS_PLUGIN_TYPE_<NAME>`` in ``<datacrumbs/plugins/plugin_types.h>``) and its
+  decoder (``DATACRUMBS_REGISTER_DECODER(<name>, fn)``). Each name may be used once per build.
+``BPF``
+  BPF C sources. Each is compiled to its own BPF object and linked into ``datacrumbs.bpf.o``.
+``DECODER``
+  C++ sources compiled into the ``datacrumbs`` server only. They register the plugin's decoder.
+``INCLUDE_DIRS``
+  Extra include directories for both kinds of source. The directory of the calling list file is
+  always added.
+
+Relative paths are taken from the directory of the calling list file.
+#]=======================================================================]
+function(datacrumbs_add_plugin)
+  cmake_parse_arguments(
+    PARSE_ARGV
+    0
+    ARG
+    ""
+    "NAME"
+    "BPF;DECODER;INCLUDE_DIRS"
+  )
+  if(ARG_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR "datacrumbs_add_plugin: unexpected arguments: ${ARG_UNPARSED_ARGUMENTS}")
+  endif()
+  if(NOT ARG_NAME)
+    message(FATAL_ERROR "datacrumbs_add_plugin: NAME is required (in ${CMAKE_CURRENT_LIST_FILE})")
+  endif()
+  if(NOT
+     ARG_NAME
+     MATCHES
+     "^[a-z][a-z0-9_]*$"
+  )
+    message(
+      FATAL_ERROR
+        "datacrumbs_add_plugin: plugin name '${ARG_NAME}' (in ${CMAKE_CURRENT_LIST_FILE}) must "
+        "match [a-z][a-z0-9_]*"
+    )
+  endif()
+  if(NOT ARG_BPF)
+    message(FATAL_ERROR "datacrumbs_add_plugin(${ARG_NAME}): BPF sources are required")
+  endif()
+
+  get_property(_names GLOBAL PROPERTY DATACRUMBS_PLUGINS)
+  if(ARG_NAME IN_LIST _names)
+    get_property(_where GLOBAL PROPERTY DATACRUMBS_PLUGIN_${ARG_NAME}_DEFINED_IN)
+    message(
+      FATAL_ERROR
+        "datacrumbs_add_plugin: plugin '${ARG_NAME}' is defined twice: in ${_where} and in "
+        "${CMAKE_CURRENT_LIST_FILE}"
+    )
+  endif()
+
+  set(_base "${CMAKE_CURRENT_LIST_DIR}")
+  foreach(_kind BPF DECODER INCLUDE_DIRS)
+    set(_abs "")
+    foreach(_path IN LISTS ARG_${_kind})
+      get_filename_component(
+        _path
+        "${_path}"
+        ABSOLUTE
+        BASE_DIR
+        "${_base}"
+      )
+      if(NOT EXISTS "${_path}")
+        message(FATAL_ERROR "datacrumbs_add_plugin(${ARG_NAME}): ${_path} does not exist")
+      endif()
+      list(APPEND _abs "${_path}")
+    endforeach()
+    set(_${_kind} ${_abs})
+  endforeach()
+  list(PREPEND _INCLUDE_DIRS "${_base}")
+
+  set_property(GLOBAL APPEND PROPERTY DATACRUMBS_PLUGINS ${ARG_NAME})
+  set_property(
+    GLOBAL PROPERTY DATACRUMBS_PLUGIN_${ARG_NAME}_DEFINED_IN "${CMAKE_CURRENT_LIST_FILE}"
+  )
+  set_property(GLOBAL PROPERTY DATACRUMBS_PLUGIN_${ARG_NAME}_BPF ${_BPF})
+  set_property(GLOBAL PROPERTY DATACRUMBS_PLUGIN_${ARG_NAME}_DECODER ${_DECODER})
+  set_property(GLOBAL PROPERTY DATACRUMBS_PLUGIN_${ARG_NAME}_INCLUDE_DIRS ${_INCLUDE_DIRS})
+endfunction()
+
+# Sets <out_var> to the recorded plugin names, sorted.
+function(datacrumbs_plugin_names out_var)
+  get_property(_names GLOBAL PROPERTY DATACRUMBS_PLUGINS)
+  list(SORT _names)
+  set(${out_var}
+      ${_names}
+      PARENT_SCOPE
+  )
+endfunction()
+
+# Writes <output>, the header that gives each plugin its event type, and sets
+# DATACRUMBS_PLUGIN_TYPE_<NAME> in the caller's scope. The file is only rewritten when its contents
+# change, so an unchanged plugin set does not rebuild anything.
+function(datacrumbs_generate_plugin_types_header output)
+  datacrumbs_plugin_names(_names)
+  list(LENGTH _names _count)
+  set(_type ${DATACRUMBS_PLUGIN_TYPE_BASE})
+  set(_defines "")
+  set(_list "")
+  foreach(_name IN LISTS _names)
+    string(TOUPPER "${_name}" _upper)
+    string(APPEND _defines "#define DATACRUMBS_PLUGIN_TYPE_${_upper} ${_type}\n")
+    string(APPEND _defines
+           "#define DATACRUMBS_PLUGIN_TYPE_OF_${_name} DATACRUMBS_PLUGIN_TYPE_${_upper}\n"
+    )
+    string(APPEND _list " X(${_name}, ${_type})")
+    set(DATACRUMBS_PLUGIN_TYPE_${_upper}
+        ${_type}
+        PARENT_SCOPE
+    )
+    math(EXPR _type "${_type} + 1")
+  endforeach()
+
+  set(_content
+      "/* Generated by CMake (datacrumbs_generate_plugin_types_header). Do not edit. */
+#ifndef DATACRUMBS_PLUGINS_PLUGIN_TYPES_H
+#define DATACRUMBS_PLUGINS_PLUGIN_TYPES_H
+
+/* Generic events use their probe kind as type; plugin types start here. */
+#define DATACRUMBS_PLUGIN_TYPE_BASE ${DATACRUMBS_PLUGIN_TYPE_BASE}
+#define DATACRUMBS_PLUGIN_COUNT ${_count}
+
+/* DATACRUMBS_PLUGIN_TYPE_<NAME>: the value a plugin's BPF code writes to event->type. */
+${_defines}
+/* X(name, type) for every plugin in this build. */
+#define DATACRUMBS_PLUGIN_LIST(X)${_list}
+
+#endif /* DATACRUMBS_PLUGINS_PLUGIN_TYPES_H */
+"
+  )
+  file(WRITE "${output}.tmp" "${_content}")
+  configure_file("${output}.tmp" "${output}" COPYONLY)
+  file(REMOVE "${output}.tmp")
+endfunction()

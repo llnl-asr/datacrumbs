@@ -11,9 +11,14 @@ DATACRUMBS_MAP(latest_fname, struct fn_key_t, u32);
 DATACRUMBS_MAP(fd_fname, struct file_t, u32);
 DATACRUMBS_MAP(latest_fd, struct fn_key_t, int);
 
-#if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 2)
-DATACRUMBS_MAP(sysio_profile, struct sysio_counter_key_t, struct sysio_counter_value_t, 1024);
-#endif
+// Per-CPU buffer for the file name read in sysio_open_entry (too large for the stack).
+struct {
+  __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+  __uint(max_entries, 1);
+  __type(key, u32);
+  __type(value, struct string_t);
+} sysio_fname_scratch SEC(".maps");
+
 #define USER_EVENT_ID_START 100000
 
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
@@ -25,9 +30,12 @@ static inline __attribute__((always_inline)) int sysio_fd_init(u64 event_id, int
     return 0;  // not tracing this pid
   }
   bpf_map_update_elem(&latest_fd, &key, &fd, BPF_ANY);
-  struct fn_value_t fn = {};
-  fn.ts = bpf_ktime_get_ns();
-  bpf_map_update_elem(&fn_pid_map, &key, &fn, BPF_ANY);
+  // fn_value_t is too large for the 512-byte BPF stack; use the per-CPU scratch entry.
+  struct fn_value_t* fn = get_scratch_fn_value();
+  if (fn == NULL) return 0;
+  __builtin_memset(fn, 0, sizeof(*fn));
+  fn->ts = bpf_ktime_get_ns();
+  bpf_map_update_elem(&fn_pid_map, &key, fn, BPF_ANY);
   DBG_PRINTK("Pushed pid:%d, event_id:%llu to map\n", (u32)key.id, key.event_id);
   return 0;
 }
@@ -38,7 +46,6 @@ static inline __attribute__((always_inline)) int sysio_fd_init(u64 event_id, int
 #endif
 
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
-#if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 1)
 static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs* ctx,
                                                                  u64 event_id) {
   u64 te = bpf_ktime_get_ns();
@@ -53,7 +60,7 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
   DATACRUMBS_SKIP_SMALL_EVENTS(fn, te);
   struct sysio_event_t* event;
   DATACRUMBS_RB_RESERVE(output, struct sysio_event_t, event);
-  event->type = 2;
+  event->type = DATACRUMBS_PLUGIN_TYPE_SYS_IO;
   event->id = key.id;
   event->event_id = key.event_id;
   DATACRUMBS_COLLECT_TIME(event);
@@ -82,73 +89,11 @@ static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs*
 #else
 static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs* ctx,
                                                                  u64 event_id) {
-  u64 te = bpf_ktime_get_ns();
-  struct fn_key_t key = {};
-  key.event_id = event_id;
-  u64 start_ts;
-  if (!need_tracing(&key, &start_ts)) {
-    return 0;  // not tracing this pid
-  }
-  struct fn_value_t* fn = bpf_map_lookup_elem(&fn_pid_map, &key);
-  if (fn == 0) return 0;  // missed entry
-  struct sysio_counter_key_t profile_key = {};
-  profile_key.type = 2;
-  profile_key.id = key.id;
-  profile_key.event_id = key.event_id;
-  profile_key.time_interval = fn->ts / DATACRUMBS_TIME_INTERVAL_NS;
-  profile_key.fhash = 0;  // Initialize fhash to empty
-  int* fd_ptr = bpf_map_lookup_elem(&latest_fd, &key);
-  if (fd_ptr != 0) {
-    DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
-    struct file_t file_key = {};
-    file_key.id = key.id;
-    file_key.fd = *fd_ptr;
-    u32* fhash = bpf_map_lookup_elem(&fd_fname, &file_key);
-    if (fhash != 0) {
-      profile_key.fhash = *fhash;
-      DBG_PRINTK("Found fd:%d, file:%u, event_id:%llu\n", *fd_ptr, *fhash, key.event_id);
-      struct sysio_counter_value_t* profile_value =
-          bpf_map_lookup_elem(&sysio_profile, &profile_key);
-      if (profile_value == NULL) {
-        // Key not found, initialize a new value
-        struct sysio_counter_value_t new_value;
-        new_value.frequency = 0;
-        new_value.duration = 0;
-        new_value.size = 0;
-        bpf_map_update_elem(&sysio_profile, &profile_key, &new_value, BPF_NOEXIST);
-        profile_value = bpf_map_lookup_elem(&sysio_profile, &profile_key);
-        DBG_PRINTK("Created a new event: %d, %d, %d, %d, fhash:%u\n", profile_key.type,
-                   profile_key.id, profile_key.event_id, profile_key.time_interval,
-                   profile_key.fhash);
-      }
-      if (profile_value != NULL) {
-        profile_value->frequency++;
-        profile_value->duration += (te - fn->ts);
-        profile_value->size += PT_REGS_RC(ctx);
-        DBG_PRINTK("Captured event: %d, %d, %d, %d\n", profile_key.type, profile_key.id,
-                   profile_key.event_id, profile_key.time_interval);
-      }
-      bpf_map_update_elem(&latest_interval, &DATACRUMBS_TS_KEY, &profile_key.time_interval,
-                          BPF_ANY);
-    } else {
-      DBG_PRINTK("Not Found fd:%d, file:%u, event_id:%llu\n", *fd_ptr, *fhash, key.event_id);
-    }
-  } else {
-    DBG_PRINTK("Not Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
-  }
-
-  return 0;
-}
-#endif
-#else
-static inline __attribute__((always_inline)) int sysio_data_exit(struct pt_regs* ctx,
-                                                                 u64 event_id) {
   return 0;
 }
 #endif
 
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
-#if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 1)
 static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_regs* ctx,
                                                                      u64 event_id) {
   u64 te = bpf_ktime_get_ns();
@@ -163,7 +108,7 @@ static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_r
   DATACRUMBS_SKIP_SMALL_EVENTS(fn, te);
   struct sysio_event_t* event;
   DATACRUMBS_RB_RESERVE(output, struct sysio_event_t, event);
-  event->type = 2;
+  event->type = DATACRUMBS_PLUGIN_TYPE_SYS_IO;
   event->id = key.id;
   event->event_id = key.event_id;
   DATACRUMBS_COLLECT_TIME(event);
@@ -191,66 +136,6 @@ static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_r
 #else
 static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_regs* ctx,
                                                                      u64 event_id) {
-  u64 te = bpf_ktime_get_ns();
-  struct fn_key_t key = {};
-  key.event_id = event_id;
-  u64 start_ts;
-  if (!need_tracing(&key, &start_ts)) {
-    return 0;  // not tracing this pid
-  }
-  struct fn_value_t* fn = bpf_map_lookup_elem(&fn_pid_map, &key);
-  if (fn == 0) return 0;  // missed entry
-  struct sysio_counter_key_t profile_key = {};
-  profile_key.type = 2;
-  profile_key.id = key.id;
-  profile_key.event_id = key.event_id;
-  profile_key.time_interval = fn->ts / DATACRUMBS_TIME_INTERVAL_NS;
-  profile_key.fhash = 0;  // Initialize fhash to empty
-  int* fd_ptr = bpf_map_lookup_elem(&latest_fd, &key);
-  if (fd_ptr != 0) {
-    DBG_PRINTK("Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
-    struct file_t file_key = {};
-    file_key.id = key.id;
-    file_key.fd = *fd_ptr;
-    u32* fhash = bpf_map_lookup_elem(&fd_fname, &file_key);
-    if (fhash != 0) {
-      profile_key.fhash = *fhash;
-      DBG_PRINTK("Found fd:%d, file:%u, event_id:%llu\n", *fd_ptr, *fhash, key.event_id);
-      struct sysio_counter_value_t* profile_value =
-          bpf_map_lookup_elem(&sysio_profile, &profile_key);
-      if (profile_value == NULL) {
-        // Key not found, initialize a new value
-        struct sysio_counter_value_t new_value;
-        new_value.frequency = 0;
-        new_value.duration = 0;
-        new_value.size = 0;
-        bpf_map_update_elem(&sysio_profile, &profile_key, &new_value, BPF_NOEXIST);
-        profile_value = bpf_map_lookup_elem(
-            &sysio_profile, &profile_key);  // Lookup again to get the new value's address
-        DBG_PRINTK("Created a new event: %d, %d, %d, %d, fhash:%u\n", profile_key.type,
-                   profile_key.id, profile_key.event_id, profile_key.time_interval,
-                   profile_key.fhash);
-      }
-      if (profile_value != NULL) {
-        profile_value->frequency++;
-        profile_value->duration += (te - fn->ts);
-        DBG_PRINTK("Captured event: %d, %d, %d, %d\n", profile_key.type, profile_key.id,
-                   profile_key.event_id, profile_key.time_interval);
-      }
-      bpf_map_update_elem(&latest_interval, &DATACRUMBS_TS_KEY, &profile_key.time_interval,
-                          BPF_ANY);
-    } else {
-      DBG_PRINTK("Not Found fd:%d, file:%u, event_id:%llu\n", *fd_ptr, *fhash, key.event_id);
-    }
-  } else {
-    DBG_PRINTK("Not Found fd:%d, event_id:%llu\n", *fd_ptr, key.event_id);
-  }
-  return 0;
-}
-#endif
-#else
-static inline __attribute__((always_inline)) int sysio_metadata_exit(struct pt_regs* ctx,
-                                                                     u64 event_id) {
   return 0;
 }
 #endif
@@ -265,23 +150,28 @@ static inline __attribute__((always_inline)) int sysio_open_entry(struct pt_regs
     return 0;  // not tracing this pid
   }
   DBG_PRINTK("Pushed pid:%d, event_id:%llu to map\n", (u32)key.id, key.event_id);
-  struct string_t fname_i;
-  int len = bpf_probe_read_user_str(&fname_i.str, MAX_STR_READ_LEN, filename);
-  fname_i.len = len * 8;
+  u32 zero = 0;
+  struct string_t* fname_i = bpf_map_lookup_elem(&sysio_fname_scratch, &zero);
+  if (fname_i == NULL) return 0;
+  int len = bpf_probe_read_user_str(fname_i->str, MAX_STR_READ_LEN, filename);
+  fname_i->len = len * 8;
 
 #if defined(DATACRUMBS_ENABLE_INCLUSION_PATH) && (DATACRUMBS_ENABLE_INCLUSION_PATH == 1)
-  int found = prefix_search(&inclusion_path_trie, &fname_i);
+  int found = prefix_search(&inclusion_path_trie, fname_i);
   if (!found) {
-    DBG_PRINTK("Skipping openat for %s as it is not in inclusion path trie\n", fname_i.str);
+    DBG_PRINTK("Skipping openat for %s as it is not in inclusion path trie\n", fname_i->str);
     return 0;  // Skip if not in inclusion path
   }
 #endif
-  u32 fhash = hash_and_store(&fname_i, len);
+  u32 fhash = hash_and_store(fname_i, len);
   bpf_map_update_elem(&latest_fname, &key, &fhash, BPF_ANY);
-  struct fn_value_t fn = {};
-  fn.ts = bpf_ktime_get_ns();
-  bpf_map_update_elem(&fn_pid_map, &key, &fn, BPF_ANY);
-  DBG_PRINTK("Pushed filename:%s with len: %dfor pid:%d, event_id:%llu to map\n", fname_i.str, len,
+  // fn_value_t is too large for the 512-byte BPF stack; use the per-CPU scratch entry.
+  struct fn_value_t* fn = get_scratch_fn_value();
+  if (fn == NULL) return 0;
+  __builtin_memset(fn, 0, sizeof(*fn));
+  fn->ts = bpf_ktime_get_ns();
+  bpf_map_update_elem(&fn_pid_map, &key, fn, BPF_ANY);
+  DBG_PRINTK("Pushed filename:%s with len: %dfor pid:%d, event_id:%llu to map\n", fname_i->str, len,
              (u32)key.id, key.event_id);
   return 0;
 }
@@ -293,7 +183,6 @@ static inline __attribute__((always_inline)) int sysio_open_entry(struct pt_regs
 #endif
 
 #if defined(DATACRUMBS_ENABLE) && (DATACRUMBS_ENABLE == 1)
-#if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 1)
 static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs* ctx,
                                                                  u64 event_id) {
   u64 te = bpf_ktime_get_ns();
@@ -309,7 +198,7 @@ static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs*
   struct sysio_event_t* event;
   DATACRUMBS_RB_RESERVE(output, struct sysio_event_t, event);
 
-  event->type = 2;
+  event->type = DATACRUMBS_PLUGIN_TYPE_SYS_IO;
   event->id = key.id;
   event->event_id = key.event_id;
   DATACRUMBS_COLLECT_TIME(event);
@@ -330,63 +219,6 @@ static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs*
   DATACRUMBS_EVENT_SUBMIT(event, key.id, event_id);
   return 0;
 }
-#else
-static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs* ctx,
-                                                                 u64 event_id) {
-  u64 te = bpf_ktime_get_ns();
-  struct fn_key_t key = {};
-  key.event_id = event_id;
-  u64 start_ts;
-  if (!need_tracing(&key, &start_ts)) {
-    return 0;  // not tracing this pid
-  }
-  struct fn_value_t* fn = bpf_map_lookup_elem(&fn_pid_map, &key);
-  if (fn == 0) return 0;  // missed entry
-  struct sysio_counter_key_t profile_key = {};
-  profile_key.type = 2;
-  profile_key.id = key.id;
-  profile_key.event_id = key.event_id;
-  profile_key.time_interval = fn->ts / DATACRUMBS_TIME_INTERVAL_NS;
-  profile_key.fhash = 0;  // Initialize fhash to empty
-  u32* fhash = bpf_map_lookup_elem(&latest_fname, &key);
-  if (fhash != 0) {
-    profile_key.fhash = *fhash;
-    struct file_t file_key = {};
-    int fd = PT_REGS_RC(ctx);
-    if (fd > 0) {
-      file_key.id = key.id;
-      file_key.fd = fd;
-      DBG_PRINTK("Adding Found fd:%d, file:%u event_id:%llu\n", fd, *fhash, key.event_id);
-      bpf_map_update_elem(&fd_fname, &file_key, fhash, BPF_ANY);
-      struct sysio_counter_value_t* profile_value =
-          bpf_map_lookup_elem(&sysio_profile, &profile_key);
-      if (profile_value == NULL) {
-        // Key not found, initialize a new value
-        struct sysio_counter_value_t new_value;
-        new_value.frequency = 0;
-        new_value.duration = 0;
-        new_value.size = 0;
-        bpf_map_update_elem(&sysio_profile, &profile_key, &new_value, BPF_NOEXIST);
-        // Lookup again to get the new value's address
-        profile_value = bpf_map_lookup_elem(&sysio_profile, &profile_key);
-        DBG_PRINTK("Created a new event: %d, %d, %d, %d, fhash:%u\n", profile_key.type,
-                   profile_key.id, profile_key.event_id, profile_key.time_interval,
-                   profile_key.fhash);
-      }
-      if (profile_value != NULL) {
-        profile_value->frequency++;
-        profile_value->duration += (te - fn->ts);
-        DBG_PRINTK("Captured event: %d, %d, %d, %d\n", profile_key.type, profile_key.id,
-                   profile_key.event_id, profile_key.time_interval);
-      }
-      bpf_map_update_elem(&latest_interval, &DATACRUMBS_TS_KEY, &profile_key.time_interval,
-                          BPF_ANY);
-    }
-  }
-
-  return 0;
-}
-#endif
 #else
 static inline __attribute__((always_inline)) int sysio_open_exit(struct pt_regs* ctx,
                                                                  u64 event_id) {

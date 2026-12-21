@@ -496,29 +496,8 @@ static int main_process(datacrumbs::EventProcessor* event_processor) {
   }
 #else
   INITIALIZE_MAP_1();
-#ifdef GET_DATA_2_EXISTS
-  INITIALIZE_MAP_2();
-#endif
 #ifdef GET_DATA_3_EXISTS
   INITIALIZE_MAP_3();
-#endif
-#ifdef GET_DATA_4_EXISTS
-  int profile_4_fd = initialize_map_4(skel);
-#endif
-#ifdef GET_DATA_5_EXISTS
-  int profile_5_fd = initialize_map_5(skel);
-#endif
-#ifdef GET_DATA_6_EXISTS
-  int profile_6_fd = initialize_map_6(skel);
-#endif
-#ifdef GET_DATA_7_EXISTS
-  int profile_7_fd = initialize_map_7(skel);
-#endif
-#ifdef GET_DATA_8_EXISTS
-  int profile_8_fd = initialize_map_8(skel);
-#endif
-#ifdef GET_DATA_9_EXISTS
-  int profile_9_fd = initialize_map_9(skel);
 #endif
   int latest_interval_fd = bpf_map__fd(skel->maps.latest_interval);
   if (latest_interval_fd < 0) {
@@ -562,29 +541,8 @@ static int main_process(datacrumbs::EventProcessor* event_processor) {
 
 #if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 2)
   INITIALIZE_MAP_LOOKUP_1();
-#ifdef GET_DATA_2_EXISTS
-  INITIALIZE_MAP_LOOKUP_2();
-#endif
 #ifdef GET_DATA_3_EXISTS
   INITIALIZE_MAP_LOOKUP_3();
-#endif
-#ifdef GET_DATA_4_EXISTS
-  INITIALIZE_MAP_LOOKUP_4();
-#endif
-#ifdef GET_DATA_5_EXISTS
-  INITIALIZE_MAP_LOOKUP_5();
-#endif
-#ifdef GET_DATA_6_EXISTS
-  INITIALIZE_MAP_LOOKUP_6();
-#endif
-#ifdef GET_DATA_7_EXISTS
-  INITIALIZE_MAP_LOOKUP_7();
-#endif
-#ifdef GET_DATA_8_EXISTS
-  INITIALIZE_MAP_LOOKUP_8();
-#endif
-#ifdef GET_DATA_9_EXISTS
-  INITIALIZE_MAP_LOOKUP_9();
 #endif
 #endif
 
@@ -624,29 +582,8 @@ static int main_process(datacrumbs::EventProcessor* event_processor) {
       if (latest_ts > last_processed_timestamp) {
         last_processed_timestamp = latest_ts;
         LOOKUP_1_CALL();
-#ifdef GET_DATA_2_EXISTS
-        LOOKUP_2_CALL();
-#endif
 #ifdef GET_DATA_3_EXISTS
         LOOKUP_3_CALL();
-#endif
-#ifdef GET_DATA_4_EXISTS
-        LOOKUP_4_CALL();
-#endif
-#ifdef GET_DATA_5_EXISTS
-        LOOKUP_5_CALL();
-#endif
-#ifdef GET_DATA_6_EXISTS
-        LOOKUP_6_CALL();
-#endif
-#ifdef GET_DATA_7_EXISTS
-        LOOKUP_7_CALL();
-#endif
-#ifdef GET_DATA_8_EXISTS
-        LOOKUP_8_CALL();
-#endif
-#ifdef GET_DATA_9_EXISTS
-        LOOKUP_9_CALL();
 #endif
       }
     }
@@ -658,29 +595,8 @@ static int main_process(datacrumbs::EventProcessor* event_processor) {
 #if defined(DATACRUMBS_MODE) && (DATACRUMBS_MODE == 2)
   DC_LOG_INFO("Collecting remaining profiling events");
   while (LOOKUP_1_CALL() != -1);
-#ifdef GET_DATA_2_EXISTS
-  while (LOOKUP_2_CALL() != -1);
-#endif
 #ifdef GET_DATA_3_EXISTS
   while (LOOKUP_3_CALL() != -1);
-#endif
-#ifdef GET_DATA_4_EXISTS
-  while (LOOKUP_4_CALL() != -1);
-#endif
-#ifdef GET_DATA_5_EXISTS
-  while (LOOKUP_5_CALL() != -1);
-#endif
-#ifdef GET_DATA_6_EXISTS
-  while (LOOKUP_6_CALL() != -1);
-#endif
-#ifdef GET_DATA_7_EXISTS
-  while (LOOKUP_7_CALL() != -1);
-#endif
-#ifdef GET_DATA_8_EXISTS
-  while (LOOKUP_8_CALL() != -1);
-#endif
-#ifdef GET_DATA_9_EXISTS
-  while (LOOKUP_9_CALL() != -1);
 #endif
 #endif
 
