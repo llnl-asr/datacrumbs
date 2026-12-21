@@ -645,6 +645,35 @@ jobs:
           EOF_PY
           sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
             python3 "${RUNNER_TEMP}/check_pid_tid.py" "${OUT_FILE}.ids"
+          # File names: those pread64 calls carry the file's hash, and an "SH" metadata record maps
+          # the hash to the path (the tail of it, when the path is long).
+          cat >"${RUNNER_TEMP}/check_file_names.py" <<'EOF_PY'
+          import json
+          import os
+          import sys
+
+          name = os.path.basename(sys.argv[1])
+          paths, hashes = {}, set()
+          for line in sys.stdin:
+              line = line.strip().rstrip(",")
+              if not line.startswith("{"):
+                  continue
+              try:
+                  event = json.loads(line)
+              except ValueError:
+                  continue
+              args = event.get("args", {})
+              if event.get("ph") == "M" and event.get("name") == "SH":
+                  paths[args.get("hash")] = args.get("value")
+              elif event.get("name") == "pread64" and args.get("offset") in (8 << 20, 9 << 20):
+                  hashes.add(args.get("fhash"))
+          print("SH records:", len(paths), "pread64 files:", {h: paths.get(h) for h in hashes})
+          assert paths, "no SH (file name) records in the trace"
+          assert hashes and all(str(paths.get(h, "")).endswith(name) for h in hashes), \
+              "pread64 file hash does not resolve to " + name
+          EOF_PY
+          sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+            python3 "${RUNNER_TEMP}/check_file_names.py" "${OUT_FILE}"
           # The target on a missing libc symbol was skipped, not fatal.
           sudo grep -rh "sys_io_missing" "${LOG_DIR}" | head -n 5 || true
           sudo grep -rq "Custom probe sys_io_missing.datacrumbs_ci_no_such_symbol (plugin sys_io) not attached" "${LOG_DIR}"
