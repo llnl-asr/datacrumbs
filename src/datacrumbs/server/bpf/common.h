@@ -34,7 +34,7 @@ DATACRUMBS_MAP_EXTERN(profile, struct profile_key_t, struct profile_value_t, 102
 DATACRUMBS_MAP_EXTERN(usdt_profile, struct usdt_profile_key_t, struct profile_value_t, 1024);
 DATACRUMBS_MAP_EXTERN(latest_interval, int, unsigned long long, 128);
 #endif
-DATACRUMBS_MAP_EXTERN(file_map, char[MAX_STR_READ_LEN], u32, 1024);
+DATACRUMBS_MAP_EXTERN(file_map, struct string_t, u32, 1024);
 
 #if defined(DATACRUMBS_ENABLE_INCLUSION_PATH) && (DATACRUMBS_ENABLE_INCLUSION_PATH == 1)
 DATACRUMBS_TRIE_EXTERN(inclusion_path_trie, struct string_t, struct string_t);
