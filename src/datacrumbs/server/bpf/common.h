@@ -34,7 +34,7 @@ DATACRUMBS_MAP_EXTERN(profile, struct profile_key_t, struct profile_value_t, 102
 DATACRUMBS_MAP_EXTERN(usdt_profile, struct usdt_profile_key_t, struct profile_value_t, 1024);
 DATACRUMBS_MAP_EXTERN(latest_interval, int, unsigned long long, 128);
 #endif
-DATACRUMBS_MAP_EXTERN(file_map, char[MAX_STR_READ_LEN], u32, 1024);
+DATACRUMBS_MAP_EXTERN(file_map, struct string_t, u32, 1024);
 
 #if defined(DATACRUMBS_ENABLE_INCLUSION_PATH) && (DATACRUMBS_ENABLE_INCLUSION_PATH == 1)
 DATACRUMBS_TRIE_EXTERN(inclusion_path_trie, struct string_t, struct string_t);
@@ -161,6 +161,19 @@ static inline __attribute__((always_inline)) const struct runtime_event_config_t
 resolve_event_config(u64 attach_cookie) {
   return (const struct runtime_event_config_t*)bpf_map_lookup_elem(&event_arg_config_map,
                                                                    &attach_cookie);
+}
+
+/**
+ * @brief Event id of the probe target this program was attached for.
+ *
+ * Plugin programs are attached at run time with a cookie, like the generic
+ * programs; the runtime stores the event id for that cookie in
+ * event_arg_config_map. Returns 0 when the program was attached without a
+ * known cookie, in which case it should report nothing.
+ */
+static inline __attribute__((always_inline)) u64 datacrumbs_cookie_event_id(void* ctx) {
+  const struct runtime_event_config_t* config = resolve_event_config(bpf_get_attach_cookie(ctx));
+  return config == NULL ? 0 : config->event_id;
 }
 
 /**

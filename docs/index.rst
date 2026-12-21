@@ -29,6 +29,7 @@ The current split is:
    setup
    usage
    integration
+   plugins
    run
 
 .. toctree::

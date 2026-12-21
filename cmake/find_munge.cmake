@@ -40,7 +40,9 @@ if(NOT Munge_FOUND)
     FATAL_ERROR
       "munge not found (need munge.h and libmunge). The probe manager authenticates "
       "RPC callers with munge because it serves the whole cluster from one node. "
-      "Install munge-devel, or set MUNGE_ROOT."
+      "Install munge-devel, or set MUNGE_ROOT. On a single machine, configure with "
+      "-DDATACRUMBS_PROBE_MANAGER=LOCAL instead: the manager then listens on a Unix socket "
+      "and needs no munge."
   )
 endif()
 
