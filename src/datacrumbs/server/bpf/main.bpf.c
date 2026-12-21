@@ -1,5 +1,5 @@
 // generic runtime probe handlers
 #include "generic.bpf.c"
 
-// site-local custom probes are wired through the generated aggregator header.
-#include <custom_probes.h>
+// Plugin programs are compiled as their own objects and linked in by the build
+// (datacrumbs_add_plugin), not included here.

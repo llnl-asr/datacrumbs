@@ -194,7 +194,9 @@ jobs:
             -DDATACRUMBS_INSTALL_USER="${USER}" \
             -DDATACRUMBS_CONFIGURED_LOG_DIR="${LOG_DIR}" \
             -DDATACRUMBS_CONFIGURED_TRACE_DIR="${TRACE_DIR}" \
-            -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)"
+            -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)" \
+            -DDATACRUMBS_PLUGIN_SYS_IO=ON \
+            -DDATACRUMBS_PLUGIN_DIRS="${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal"
 
       - name: Build datacrumbs
         run: |

@@ -23,8 +23,11 @@ What Gets Built Where
 - preload and patching wrappers
 - test and tooling subdirectories
 
-When you build `datacrumbs`, it bootstraps `datacrumbs-utils` with
-`ExternalProject_Add` into the same install prefix.
+`datacrumbs` does not fetch or build `datacrumbs-utils`. Build and install
+`datacrumbs` first, then build `datacrumbs-utils` against that install prefix.
+`cmake/datacrumbs_utils_compatibility.cmake` records which `datacrumbs-utils`
+repository and ref this `datacrumbs` revision is tested with; CI checks out that
+ref.
 
 Quick Start
 ===========
@@ -32,19 +35,23 @@ Quick Start
 .. code-block:: bash
 
     git clone https://github.com/llnl-asr/datacrumbs.git
-    cd datacrumbs
+    git clone https://github.com/llnl-asr/datacrumbs-utils.git
 
+    cd datacrumbs
     cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/path/to/install
     cmake --build build -j$(nproc)
     cmake --install build
 
-The `datacrumbs-utils` source checkout and build tree are placed under:
+    cd ../datacrumbs-utils
+    cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/path/to/install \
+      -DDATACRUMBS_INSTALL_DIR=/path/to/install
+    cmake --build build -j$(nproc)
+    cmake --install build
 
-- `build/_deps/datacrumbs-utils-src`
-- `build/_deps/datacrumbs-utils-build`
-
-Its runtime, library, include, and config outputs are redirected into the main
-`datacrumbs/build` tree so both projects share one build artifact layout.
+Kernel headers are looked up under `/usr/src/<release>`,
+`/usr/src/kernels/<release>` and `/usr/src/linux-headers-<release>`, where
+`<release>` is `uname -r`. Set `DATACRUMBS_KERNEL_HEADERS_PATH` to use another
+location.
 
 Important Configure Options
 ===========================
@@ -57,8 +64,6 @@ Common options include:
 - `DATACRUMBS_KERNEL_HEADERS_PATH`
 - `DATACRUMBS_TRACE_ALL_PROCESSES_OPT`
 - `DATACRUMBS_MAX_RUNTIME_FUNCTIONS`
-- `DATACRUMBS_UTILS_GIT_REPOSITORY`
-- `DATACRUMBS_UTILS_GIT_REF`
 
 Example:
 
@@ -122,5 +127,5 @@ Notes
 - `composable` runtime components are no longer part of the active build.
 - `datacrumbs_explorer`, `datacrumbs_generator`, and `datacrumbs_client` are no
   longer built by `datacrumbs`.
-- BPF changes are force-cleaned during the `datacrumbs` build to avoid stale
-  skeleton issues.
+- BPF objects are rebuilt when any header they include changes (the BPF compile
+  writes a dependency file), so repeated `cmake --build` runs are incremental.
