@@ -646,13 +646,22 @@ jobs:
           sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
             python3 "${RUNNER_TEMP}/check_pid_tid.py" "${OUT_FILE}.ids"
           # File names: those pread64 calls carry the file's hash, and an "SH" metadata record maps
-          # the hash to the path (the tail of it, when the path is long).
+          # the hash to the path the workload opened. Every SH record's path must hash to its hash:
+          # one read back from the wrong place in file_map does not.
           cat >"${RUNNER_TEMP}/check_file_names.py" <<'EOF_PY'
           import json
-          import os
           import sys
 
-          name = os.path.basename(sys.argv[1])
+
+          def djb2(path):
+              # hash_str in server/bpf/common.h: the bytes bpf_probe_read_user_str read, its NUL
+              # included, at most 128.
+              h = 5381
+              for b in (path.encode() + b"\0")[:128]:
+                  h = (h * 33 + (b - 256 if b > 127 else b)) & 0xFFFFFFFF
+              return h
+
+
           paths, hashes = {}, set()
           for line in sys.stdin:
               line = line.strip().rstrip(",")
@@ -667,10 +676,16 @@ jobs:
                   paths[args.get("hash")] = args.get("value")
               elif event.get("name") == "pread64" and args.get("offset") in (8 << 20, 9 << 20):
                   hashes.add(args.get("fhash"))
+          # A path the probe could not read (bpf_probe_read_user_str failed: the page was not
+          # resident) is hashed as 128 zero bytes and written as "".
+          unreadable = djb2("\0" * 127)
+          wrong = {h: v for h, v in paths.items() if djb2(v) != h and (v, h) != ("", unreadable)}
           print("SH records:", len(paths), "pread64 files:", {h: paths.get(h) for h in hashes})
           assert paths, "no SH (file name) records in the trace"
-          assert hashes and all(str(paths.get(h, "")).endswith(name) for h in hashes), \
-              "pread64 file hash does not resolve to " + name
+          assert not wrong, f"{len(wrong)} SH records whose path does not hash to their hash, " \
+              f"e.g. {list(wrong.values())[:5]}"
+          assert hashes and all(paths.get(h) == sys.argv[1] for h in hashes), \
+              "pread64 file hash does not resolve to " + sys.argv[1]
           EOF_PY
           sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
             python3 "${RUNNER_TEMP}/check_file_names.py" "${OUT_FILE}"
