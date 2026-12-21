@@ -62,6 +62,13 @@ class EventProcessor {
   int handle_event(void* data, size_t data_sz);
 
   /**
+   * @brief Decode one plugin event with the decoder registered for its type.
+   * @param type Event type, at least DATACRUMBS_PLUGIN_TYPE_BASE.
+   * @return 0; events without a decoder are dropped with one warning per type.
+   */
+  int handle_plugin_event(unsigned int type, const void* data, size_t data_sz);
+
+  /**
    * @brief Update filename cache for hash-based filename events.
    * @return 0 on success.
    */
@@ -102,6 +109,8 @@ class EventProcessor {
  private:
   /// Set of processed filename hashes to avoid duplicate filename updates.
   std::unordered_set<unsigned int> processed_hashes_;
+  /// Plugin event types already reported as having no decoder.
+  std::unordered_set<unsigned int> undecodable_types_;
 };
 
 }  // namespace datacrumbs

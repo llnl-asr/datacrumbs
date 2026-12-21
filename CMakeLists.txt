@@ -33,6 +33,7 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_BINARY_DIR}/${DATACRUMBS_LIBDIR}/cmake)
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_BINARY_DIR}/share/cmake)
 include(datacrumbs-utils)
+include(datacrumbs-plugins)
 
 # ------------------------------------------------------------------------------
 # For building only the library without installation
@@ -67,6 +68,8 @@ option(DATACRUMBS_BPFTIME_COMPATIBLE "Enable compatibility with bpftime" OFF)
 option(DATACRUMBS_ENABLE_OPT "Enable tracing" ON)
 option(DATACRUMBS_TRACE_ALL_PROCESSES_OPT "Trace all processes" OFF)
 option(DATACRUMBS_BPF_PRINT_ENABLE "Enable BPF print" OFF)
+option(DATACRUMBS_PLUGIN_SYS_IO "Build the sys_io example plugin (etc/datacrumbs/plugins/sys_io)" OFF)
+set(DATACRUMBS_PLUGIN_DIRS "" CACHE STRING "Plugin directories to build in, separated by ';'; each has a plugin.cmake")
 set(DATACRUMBS_MODE_STR "TRACE" CACHE STRING "Mode for datacrumbs (TRACE or PROFILE)")
 set_property(CACHE DATACRUMBS_MODE_STR PROPERTY STRINGS TRACE PROFILE)
 
@@ -164,6 +167,7 @@ set(DATACRUMBS_SYSTEM_CONFIGURATION_DEFINE_KEYS
     DATACRUMBS_INSTALL_DATA_DIR
     DATACRUMBS_INSTALL_MODULES_DIR
     DATACRUMBS_INSTALL_PROBE_OBJECTS_DIR
+    DATACRUMBS_PLUGIN_MANIFEST
     DATACRUMBS_CLIENT_LIB
     DATACRUMBS_JOB_SCHEDULER
     DATACRUMBS_JOB_ID_VAR
@@ -190,6 +194,8 @@ set(DATACRUMBS_INSTALL_LIBEXEC_DIR "${DATACRUMBS_INSTALL_LIBEXEC}")
 set(DATACRUMBS_INSTALL_ETC_DIR "${DATACRUMBS_INSTALL_SYSCONFDIR}")
 set(DATACRUMBS_INSTALL_MODULES_DIR "${DATACRUMBS_INSTALL_ETC_MODULESDIR}")
 set(DATACRUMBS_INSTALL_PROBE_OBJECTS_DIR "${DATACRUMBS_INSTALL_LIBEXEC}/objects")
+# Plugins and their BPF programs in this install; see src/datacrumbs/common/plugin_manifest.h.
+set(DATACRUMBS_PLUGIN_MANIFEST "${DATACRUMBS_INSTALL_PROBE_OBJECTS_DIR}/plugins.json")
 
 set(DATACRUMBS_SYSTEM_CONFIGURATION_DEFINES "")
 foreach(_dc_key IN LISTS DATACRUMBS_SYSTEM_CONFIGURATION_DEFINE_KEYS)
@@ -250,10 +256,28 @@ message(STATUS "             - DATACRUMBS_PROBE_MANAGER_TCP_PORT: ${DATACRUMBS_P
 # ------------------------------------------------------------------------------
 configure_file("${CMAKE_SOURCE_DIR}/cmake/configure_files/datacrumbs_config.h.in"
     "${CMAKE_INCLUDE_OUTPUT_DIRECTORY}/datacrumbs/datacrumbs_config.h" @ONLY)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/custom_probes/custom_probes.h.in"
-    "${CMAKE_INCLUDE_OUTPUT_DIRECTORY}/custom_probes.h" @ONLY)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/custom_probes/custom_probes_process.h.in"
-    "${CMAKE_INCLUDE_OUTPUT_DIRECTORY}/custom_probes_process.h" @ONLY)
+
+# ------------------------------------------------------------------------------
+# Plugins
+# ------------------------------------------------------------------------------
+# Each directory holds a plugin.cmake that calls datacrumbs_add_plugin(); see docs/plugins.rst.
+set(_dc_plugin_dirs ${DATACRUMBS_PLUGIN_DIRS})
+if(DATACRUMBS_PLUGIN_SYS_IO)
+  list(PREPEND _dc_plugin_dirs ${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/sys_io)
+endif()
+datacrumbs_include_plugin_dirs(${_dc_plugin_dirs})
+
+datacrumbs_plugin_names(DATACRUMBS_PLUGIN_NAMES)
+if(DATACRUMBS_PLUGIN_NAMES AND NOT DATACRUMBS_MODE EQUAL 1)
+  message(FATAL_ERROR "[${UPPER_PROJECT_NAME}] Plugins (${DATACRUMBS_PLUGIN_NAMES}) need DATACRUMBS_MODE_STR=TRACE")
+endif()
+datacrumbs_generate_plugin_types_header("${CMAKE_INCLUDE_OUTPUT_DIRECTORY}/datacrumbs/plugins/plugin_types.h")
+message(STATUS "[${UPPER_PROJECT_NAME}] Plugins:")
+foreach(_dc_plugin IN LISTS DATACRUMBS_PLUGIN_NAMES)
+  string(TOUPPER "${_dc_plugin}" _dc_plugin_upper)
+  get_property(_dc_plugin_file GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_DEFINED_IN)
+  message(STATUS "             - ${_dc_plugin} (type ${DATACRUMBS_PLUGIN_TYPE_${_dc_plugin_upper}}) from ${_dc_plugin_file}")
+endforeach()
 
 # ------------------------------------------------------------------------------
 # Make output directories
@@ -285,6 +309,7 @@ set(DATACRUMBS_PUBLIC_COMMON_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/data_structures.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/enumerations.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/logging.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/plugin_manifest.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/probe_file.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/singleton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/typedefs.h
@@ -304,6 +329,8 @@ install(
 )
 install(FILES "${CMAKE_INCLUDE_OUTPUT_DIRECTORY}/datacrumbs/datacrumbs_config.h"
         DESTINATION "${DATACRUMBS_INSTALL_INCLUDE_DIR}/datacrumbs")
+install(FILES "${CMAKE_INCLUDE_OUTPUT_DIRECTORY}/datacrumbs/plugins/plugin_types.h"
+        DESTINATION "${DATACRUMBS_INSTALL_INCLUDE_DIR}/datacrumbs/plugins")
 install(FILES ${DATACRUMBS_PUBLIC_COMMON_HEADERS}
         DESTINATION "${DATACRUMBS_INSTALL_INCLUDE_DIR}/datacrumbs/common")
 
@@ -377,7 +404,6 @@ set(DATACRUMBS_BPF_INCLUDE_PATHS
     ${DATACRUMBS_INSTALL_LIBEXEC}
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/custom_probes
 )
 
 set(DATACRUMBS_MULTIARCH_INCLUDE_CANDIDATES
@@ -394,12 +420,6 @@ endforeach()
 
 set(DATACRUMBS_BPF_INCLUDE_FLAGS "")
 
-file(
-    GLOB_RECURSE DATACRUMBS_CUSTOM_BPF_PLUGIN_FILES
-    "${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/custom_probes/*.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/etc/datacrumbs/plugins/custom_probes/*.c"
-)
-
 foreach(path IN LISTS DATACRUMBS_BPF_INCLUDE_PATHS)
     list(APPEND DATACRUMBS_BPF_INCLUDE_FLAGS -I${path})
 endforeach()
@@ -408,39 +428,72 @@ list(APPEND DATACRUMBS_BPF_EXTRA_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/datacru
 list(APPEND DATACRUMBS_BPF_EXTRA_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/server/bpf/init.bpf.c)
 list(APPEND DATACRUMBS_BPF_EXTRA_SOURCES ${BPF_SOURCE})
 
-# Find all .c source files in ${CMAKE_BINARY_DIR}/libexec/datacrumbs/server/bpf
 set(DATACRUMBS_BPF_OBJECTS "")
+
+# Compile one BPF C source to <object>. Extra arguments are added include directories.
+function(datacrumbs_compile_bpf_object source object)
+    set(_include_flags ${DATACRUMBS_BPF_INCLUDE_FLAGS})
+    foreach(_dir IN LISTS ARGN)
+        list(APPEND _include_flags -I${_dir})
+    endforeach()
+    # clang writes the headers each object includes to a depfile, so an edit to any
+    # of them (generated ones such as vmlinux.h and datacrumbs_config.h included)
+    # rebuilds the object, the linked object and the skeleton on the next build.
+    add_custom_command(
+        OUTPUT ${object}
+        COMMAND ${CMAKE_COMMAND} -E cmake_echo_color --cyan "Compiling BPF object: ${object} (timed)"
+        COMMAND /usr/bin/time -f "Elapsed time for ${object}: %E" ${CLANG_EXECUTABLE}
+        -target bpf
+        -D__TARGET_ARCH_${DATACRUMBS_ARCH}
+        -Wall -g -O2
+        ${_include_flags}
+        -MD -MF ${object}.d -MT ${object}
+        -c ${source}
+        -o ${object}
+        DEPENDS ${source} ${VMLINUX_HEADER}
+        DEPFILE ${object}.d
+        COMMENT "Compiling BPF object: ${object} (timed)"
+        VERBATIM
+    )
+    install(FILES ${object}
+        DESTINATION "${DATACRUMBS_INSTALL_LIBEXEC}/objects"
+    )
+endfunction()
 
 foreach(BPF_SRC_FILE ${DATACRUMBS_BPF_EXTRA_SOURCES})
     get_filename_component(BPF_SRC_NAME ${BPF_SRC_FILE} NAME_WE)
     set(BPF_OBJ_FILE "${CMAKE_LIBEXEC_OUTPUT_DIRECTORY}/server/bpf/objects/${BPF_SRC_NAME}.o")
-
-    add_custom_command(
-        OUTPUT ${BPF_OBJ_FILE}
-        COMMAND ${CMAKE_COMMAND} -E cmake_echo_color --cyan "Compiling BPF object: ${BPF_OBJ_FILE} (timed)"
-        COMMAND /usr/bin/time -f "Elapsed time for ${BPF_OBJ_FILE}: %E" ${CLANG_EXECUTABLE}
-        -target bpf
-        -D__TARGET_ARCH_${DATACRUMBS_ARCH}
-        -Wall -g -O2
-        ${DATACRUMBS_BPF_INCLUDE_FLAGS}
-        -c ${BPF_SRC_FILE}
-        -o ${BPF_OBJ_FILE}
-        DEPENDS ${BPF_SRC_FILE} ${DATACRUMBS_CUSTOM_BPF_PLUGIN_FILES} vmlinux_header
-        COMMENT "Compiling BPF object: ${BPF_OBJ_FILE} (timed)"
-        VERBATIM
-    )
-    install(FILES ${BPF_OBJ_FILE}
-        DESTINATION "${DATACRUMBS_INSTALL_LIBEXEC}/objects"
-    )
+    datacrumbs_compile_bpf_object(${BPF_SRC_FILE} ${BPF_OBJ_FILE})
     list(APPEND DATACRUMBS_BPF_OBJECTS ${BPF_OBJ_FILE})
 endforeach()
 
-string(REPLACE ";" " " DATACRUMBS_BPF_OBJECTS_STR "${DATACRUMBS_BPF_OBJECTS}")
+# Each plugin's BPF sources become objects of their own, linked with the core objects
+# below; their decoders are added to the server executable further down.
+set(DATACRUMBS_PLUGIN_DECODER_SOURCES "")
+set(DATACRUMBS_PLUGIN_INCLUDE_DIRS "")
+set(DATACRUMBS_PLUGIN_MANIFEST_ARGS "")
+set(DATACRUMBS_PLUGIN_OBJECTS "")
+foreach(_dc_plugin IN LISTS DATACRUMBS_PLUGIN_NAMES)
+    get_property(_dc_plugin_bpf GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_BPF)
+    get_property(_dc_plugin_decoder GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_DECODER)
+    get_property(_dc_plugin_includes GLOBAL PROPERTY DATACRUMBS_PLUGIN_${_dc_plugin}_INCLUDE_DIRS)
+    string(TOUPPER "${_dc_plugin}" _dc_plugin_upper)
+    set(_dc_plugin_objs "")
+    foreach(_dc_src IN LISTS _dc_plugin_bpf)
+        get_filename_component(_dc_src_name ${_dc_src} NAME_WE)
+        set(_dc_obj "${CMAKE_LIBEXEC_OUTPUT_DIRECTORY}/server/bpf/objects/plugin_${_dc_plugin}_${_dc_src_name}.o")
+        datacrumbs_compile_bpf_object(${_dc_src} ${_dc_obj} ${_dc_plugin_includes})
+        list(APPEND DATACRUMBS_BPF_OBJECTS ${_dc_obj})
+        list(APPEND _dc_plugin_objs ${_dc_obj})
+    endforeach()
+    list(APPEND DATACRUMBS_PLUGIN_OBJECTS ${_dc_plugin_objs})
+    list(APPEND DATACRUMBS_PLUGIN_MANIFEST_ARGS ${_dc_plugin} ${DATACRUMBS_PLUGIN_TYPE_${_dc_plugin_upper}}
+         ${_dc_plugin_objs} --)
+    list(APPEND DATACRUMBS_PLUGIN_DECODER_SOURCES ${_dc_plugin_decoder})
+    list(APPEND DATACRUMBS_PLUGIN_INCLUDE_DIRS ${_dc_plugin_includes})
+endforeach()
 
-add_custom_target(datacrumbs_bpf_force_clean
-    COMMAND ${CMAKE_COMMAND} -E rm -f ${DATACRUMBS_BPF_OBJECTS} ${BPF_OUTPUT} ${BPF_SKEL_OUTPUT}
-    COMMENT "Removing stale BPF objects and skeleton before rebuild"
-)
+string(REPLACE ";" " " DATACRUMBS_BPF_OBJECTS_STR "${DATACRUMBS_BPF_OBJECTS}")
 
 # Link all object files into a single object file
 add_custom_command(
@@ -454,8 +507,25 @@ add_custom_command(
 
 add_custom_target(datacrumbs_bpf ALL DEPENDS ${BPF_OUTPUT})
 
+# Plugin manifest: each plugin's programs and their sections, read by the probe manager to check
+# custom probe targets before it signs them.
+add_executable(datacrumbs_plugin_manifest
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/manager/plugin_manifest_main.cpp)
+target_link_libraries(datacrumbs_plugin_manifest ${DEPENDENCY_LIB})
+set(DATACRUMBS_PLUGIN_MANIFEST_OUTPUT ${CMAKE_LIBEXEC_OUTPUT_DIRECTORY}/objects/plugins.json)
+add_custom_command(
+    OUTPUT ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}
+    COMMAND datacrumbs_plugin_manifest ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT} ${BPF_OUTPUT} ${DATACRUMBS_PLUGIN_MANIFEST_ARGS}
+    DEPENDS datacrumbs_plugin_manifest ${BPF_OUTPUT} ${DATACRUMBS_PLUGIN_OBJECTS}
+    COMMENT "Writing plugin manifest ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}"
+    VERBATIM
+)
+add_custom_target(datacrumbs_plugin_manifest_json ALL DEPENDS ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT})
+install(FILES ${DATACRUMBS_PLUGIN_MANIFEST_OUTPUT}
+    DESTINATION "${DATACRUMBS_INSTALL_LIBEXEC}/objects"
+)
+
 add_dependencies(datacrumbs_bpf vmlinux_header)
-add_dependencies(datacrumbs_bpf datacrumbs_bpf_force_clean)
 
 # Generate Skeleton header for Datacrumbs
 set(BPF_SKEL_OUTPUT ${CMAKE_BINARY_DIR}/include/datacrumbs/server/bpf/datacrumbs.skel.h)
@@ -476,6 +546,7 @@ set(DATACRUMBS_PROCESS_EVENTS_OBJ_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/common/runtime_configuration_manager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/server/process/writer/chrome_writer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/server/process/event_processor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/datacrumbs/server/process/plugin_decoder.cpp
     ${DATACRUMBS_COMMON_SRC}
 )
 set(DATACRUMBS_SERVER_SRC
@@ -492,7 +563,8 @@ install(TARGETS datacrumbs_obj
 add_dependencies(datacrumbs_obj datacrumbs_bpf_skel)
 
 # Build the final executable by linking server.cpp and the object library
-add_executable(${PROJECT_NAME} ${DATACRUMBS_SERVER_SRC})
+add_executable(${PROJECT_NAME} ${DATACRUMBS_SERVER_SRC} ${DATACRUMBS_PLUGIN_DECODER_SOURCES})
+target_include_directories(${PROJECT_NAME} PRIVATE ${DATACRUMBS_PLUGIN_INCLUDE_DIRS})
 target_link_libraries(${PROJECT_NAME} datacrumbs_obj ${DEPENDENCY_LIB})
 add_dependencies(${PROJECT_NAME} datacrumbs_bpf_skel datacrumbs_obj)
 
