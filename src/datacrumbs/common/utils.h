@@ -183,9 +183,9 @@ class Timer {
 };
 
 /**
- * @brief Remove invalid UTF-8 sequences and unsafe filename/path characters.
+ * @brief Remove bytes that are not part of a valid UTF-8 sequence; keep everything else.
  * @param input Source string.
- * @return Sanitized string.
+ * @return The string as valid UTF-8.
  */
 inline std::string remove_non_utf8(const std::string& input) {
   DC_LOG_TRACE("Start remove_non_utf8, input size: %zu", input.size());
@@ -195,16 +195,11 @@ inline std::string remove_non_utf8(const std::string& input) {
   for (size_t i = 0; i < input.size();) {
     unsigned char byte = static_cast<unsigned char>(input[i]);
 
-    // Single-byte UTF-8 character (0xxxxxxx)
+    // Single-byte UTF-8 character (0xxxxxxx). Every one is kept: file names may contain any of
+    // them ("libstdc++.so.6", "/run/udev/data/c189:0", "year=2024"), and the writer escapes what
+    // JSON needs escaped (json_quoted in chrome_writer.cpp).
     if (byte <= 0x7F) {
-      // Only keep characters valid for filenames/paths
-      if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
-          (byte >= '0' && byte <= '9') || byte == '_' || byte == '-' || byte == '.' ||
-          byte == '/') {
-        result += input[i];
-      } else {
-        DC_LOG_DEBUG("Skipping invalid filename character 0x%02X at position %zu", byte, i);
-      }
+      result += input[i];
       i++;
     }
     // Multi-byte UTF-8 character
