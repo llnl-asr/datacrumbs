@@ -247,11 +247,14 @@ void ChromeWriter::write_event(EventWithId* event_with_id) {
   // (gettid) in the lower 32, written as "pid" and "tid" the way DFTracer does.
   unsigned int pid = event_with_id->tgid_pid >> 32;
   unsigned int tid = event_with_id->tgid_pid;
-  // Resolve category/function labels from runtime event id mapping.
+  // Resolve category/function labels from runtime event id mapping. A metadata record (a file name
+  // from file_map, see EventProcessor::update_filename) belongs to no probe, so it has no entry
+  // there: it is written as name "SH", category "M", which readers resolve "fhash" args with.
+  const bool metadata = event_with_id->event_type == METADATA_EVENT;
   auto it = configManager_->category_map.find(event_with_id->event_id);
-  if (it != configManager_->category_map.end()) {
-    std::string probe_name = it->second.first;
-    std::string function_name = it->second.second;
+  if (metadata || it != configManager_->category_map.end()) {
+    std::string probe_name = metadata ? "M" : it->second.first;
+    std::string function_name = metadata ? "SH" : it->second.second;
     // Convert nanosecond-scale counter durations to microseconds for Chrome trace readability.
     if (args != nullptr && event_with_id->event_type == COUNTER_EVENT &&
         args->find("duration") != args->end()) {
