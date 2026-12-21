@@ -1,0 +1,7 @@
+# capture_probes entry for the minimal test plugin: reports the first argument of vfs_read.
+- name: minimal
+  probe: custom
+  type: custom
+  plugin: minimal
+  targets:
+    - {program: minimal_kprobe_entry, function: vfs_read}

@@ -4,8 +4,10 @@
 #ifndef DATACRUMBS_SERVER_BPF_SHARED_H
 #define DATACRUMBS_SERVER_BPF_SHARED_H
 
-#include <custom_probes_process.h>
+// Included by both the BPF programs and the userspace server, so it (and what it
+// includes) must stay plain C with no userspace or kernel headers.
 #include <datacrumbs/datacrumbs_config.h>
+#include <datacrumbs/plugins/plugin_types.h>
 
 /// Runtime key for tracking timestamp map entries.
 static int DATACRUMBS_TS_KEY = 1;
@@ -23,6 +25,35 @@ enum datacrumbs_runtime_probe_kind_t {
   DATACRUMBS_RUNTIME_PROBE_KIND_UPROBE = 2,
   DATACRUMBS_RUNTIME_PROBE_KIND_SYSCALL = 3,
   DATACRUMBS_RUNTIME_PROBE_KIND_USDT = 4,
+  /// Plugin program attached at run time for a custom probe target.
+  DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM = 5,
+};
+
+/*
+ * Event types: generic events carry their probe kind (above, except CUSTOM) in `type`; plugin
+ * events carry DATACRUMBS_PLUGIN_TYPE_<NAME> from plugin_types.h. Plugin types
+ * start at DATACRUMBS_PLUGIN_TYPE_BASE, so the two ranges never meet.
+ */
+#ifdef __cplusplus
+static_assert(DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM < DATACRUMBS_PLUGIN_TYPE_BASE,
+              "runtime probe kinds must stay below DATACRUMBS_PLUGIN_TYPE_BASE");
+#else
+_Static_assert(DATACRUMBS_RUNTIME_PROBE_KIND_CUSTOM < DATACRUMBS_PLUGIN_TYPE_BASE,
+               "runtime probe kinds must stay below DATACRUMBS_PLUGIN_TYPE_BASE");
+#endif
+
+/**
+ * @brief Fields every event begins with, generic or plugin.
+ *
+ * The server reads these to identify an event before it knows the event's full
+ * struct. A plugin's event struct must start with exactly these members.
+ */
+struct datacrumbs_event_header_t {
+  unsigned int type;
+  unsigned long long id;
+  unsigned long long event_id;
+  unsigned long long ts;
+  unsigned long long dur;
 };
 
 /**

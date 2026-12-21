@@ -243,8 +243,10 @@ void ChromeWriter::write_event(EventWithId* event_with_id) {
   uint64_t index = event_with_id->index;
   auto args = event_with_id->args;
 
-  unsigned int pid = event_with_id->tgid_pid;
-  unsigned int tid = event_with_id->tgid_pid >> 32;
+  // tgid_pid is bpf_get_current_pid_tgid(): process id (getpid) in the upper 32 bits, thread id
+  // (gettid) in the lower 32, written as "pid" and "tid" the way DFTracer does.
+  unsigned int pid = event_with_id->tgid_pid >> 32;
+  unsigned int tid = event_with_id->tgid_pid;
   // Resolve category/function labels from runtime event id mapping.
   auto it = configManager_->category_map.find(event_with_id->event_id);
   if (it != configManager_->category_map.end()) {

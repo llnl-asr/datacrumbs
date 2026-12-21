@@ -76,6 +76,27 @@ Register the manager service on login nodes:
 
 This service must be running before users call `datacrumbs_probe_configurator`.
 
+By default (`DATACRUMBS_PROBE_MANAGER=CLUSTER`) the manager serves the whole cluster over TCP
+(`DATACRUMBS_PROBE_MANAGER_TCP_HOST`, `DATACRUMBS_PROBE_MANAGER_TCP_PORT`), and
+every request carries a munge credential that tells it who the caller is, so
+munge must be installed at build time and `munged` running on every node.
+
+Single-machine deployment
+=========================
+
+On one machine, build datacrumbs with `-DDATACRUMBS_PROBE_MANAGER=LOCAL`;
+datacrumbs-utils, built against that install, follows it. The manager then listens on the Unix
+socket `<install-prefix>/share/datacrumbs/data/datacrumbs-probe-manager.sock`
+(`DATACRUMBS_PROBE_MANAGER_SOCKET_PATH`) and learns each caller's uid and gid
+from the kernel (`SO_PEERCRED`); munge is neither needed nor linked. Start it
+the same way, with the systemd unit above or as root in the foreground:
+
+.. code-block:: bash
+
+    sudo <install-prefix>/sbin/datacrumbs_probe_manager
+
+Signing, its checks and the signature lifetime are the same in both modes.
+
 Flux and SLURM deployment
 =========================
 

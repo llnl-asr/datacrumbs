@@ -36,6 +36,12 @@ jobs:
             runner: ubuntu-24.04
             flow_name: Build and Flow Test
             flow_id: manager
+          # Single-machine mode: probe manager on a Unix socket, no munge installed.
+          - os_name: ubuntu-24.04
+            runner: ubuntu-24.04
+            flow_name: Local Mode Flow Test
+            flow_id: local
+            datacrumbs_cmake_args: -DDATACRUMBS_PROBE_MANAGER=LOCAL
     runs-on: ${{ matrix.runner }}
 
     steps:
@@ -88,13 +94,14 @@ jobs:
             libjson-c-dev \
             zlib1g-dev \
             libsqlite3-dev \
-            libmunge-dev \
-            munge \
             jq \
             patchelf \
             python3 \
             openmpi-bin \
             libopenmpi-dev
+          if [[ "${{ matrix.flow_id }}" != "local" ]]; then
+            sudo apt-get install -y libmunge-dev munge
+          fi
           if [[ ! -d "/usr/src/linux-headers-$(uname -r)" ]]; then
             sudo apt-get install -y "linux-headers-$(uname -r)" || sudo apt-get install -y linux-headers-generic
           fi
@@ -194,7 +201,10 @@ jobs:
             -DDATACRUMBS_INSTALL_USER="${USER}" \
             -DDATACRUMBS_CONFIGURED_LOG_DIR="${LOG_DIR}" \
             -DDATACRUMBS_CONFIGURED_TRACE_DIR="${TRACE_DIR}" \
-            -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)"
+            -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)" \
+            -DDATACRUMBS_PLUGIN_SYS_IO=ON \
+            -DDATACRUMBS_PLUGIN_DIRS="${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal" \
+            ${{ matrix.datacrumbs_cmake_args }}
 
       - name: Build datacrumbs
         run: |
@@ -247,6 +257,7 @@ jobs:
           ldd "${probe_exec}" | grep -q "libclang"
 
       - name: Start munge for probe manager authentication
+        if: matrix.flow_id != 'local'
         run: |
           set -euo pipefail
           if [[ ! -s /etc/munge/munge.key ]]; then
@@ -280,12 +291,54 @@ jobs:
           rm -f "${CONFIG_YAML}"
           "${INSTALL_PREFIX}/bin/datacrumbs_configure_template" "${config_template_yaml}" "${CONFIG_YAML}"
           test -f "${CONFIG_YAML}"
+          # Also trace with the plugins built in: their capture entries go under capture_probes.
+          for capture in \
+            "${GITHUB_WORKSPACE}/datacrumbs/etc/datacrumbs/plugins/sys_io/capture.yaml" \
+            "${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal/capture.yaml"; do
+            printf '\n' >> "${CONFIG_YAML}"
+            sed 's/^/  /' "${capture}" >> "${CONFIG_YAML}"
+          done
+          # A target on a libc symbol that does not exist: it must be marked invalid at attach
+          # time without failing the run.
+          cat >> "${CONFIG_YAML}" <<'EOF_MISSING'
+            - name: sys_io_missing
+              probe: custom
+              type: custom
+              plugin: sys_io
+              targets:
+                - {program: fread_entry, function: datacrumbs_ci_no_such_symbol, binary: "auto:libc.so.6"}
+                - {program: fread_exit, function: datacrumbs_ci_no_such_symbol, binary: "auto:libc.so.6", ret: true}
+          EOF_MISSING
+          # Targets reached through symlinks to libc: an auto: soname that is a link (found
+          # through CUDA_HOME/lib64, as CUDA libraries are) and an explicit path to a link. The
+          # probe manager refuses a binary whose last component is a symlink, so the
+          # configurator must write the real file. The functions are fread_unlocked and
+          # fwrite_unlocked (same arguments as fread/fwrite) because the configurator keeps each
+          # function in one category only, and sys_io has fread and fwrite.
+          link_dir="${RUNNER_TEMP}/datacrumbs-links"
+          libc_real="$(readlink -f /lib/x86_64-linux-gnu/libc.so.6)"
+          test -f "${libc_real}"
+          mkdir -p "${link_dir}/lib64"
+          ln -sfn "${libc_real}" "${link_dir}/lib64/libdclink.so.6"
+          ln -sfn "${libc_real}" "${link_dir}/libc-link.so.6"
+          cat >> "${CONFIG_YAML}" <<EOF_LINK
+            - name: sys_io_link
+              probe: custom
+              type: custom
+              plugin: sys_io
+              targets:
+                - {program: fread_entry, function: fread_unlocked, binary: "auto:libdclink.so.6"}
+                - {program: fread_exit, function: fread_unlocked, binary: "auto:libdclink.so.6", ret: true}
+                - {program: fwrite_entry, function: fwrite_unlocked, binary: "${link_dir}/libc-link.so.6"}
+                - {program: fwrite_exit, function: fwrite_unlocked, binary: "${link_dir}/libc-link.so.6", ret: true}
+          EOF_LINK
+          cat "${CONFIG_YAML}"
           rm -f "${PROBE_FILE}"
           probe_dir="$(dirname "${PROBE_FILE}")"
           fallback_probe_file=""
 
           set +e
-          probe_output="$("${INSTALL_PREFIX}/bin/datacrumbs_probe_configurator" "${CONFIG_YAML}" "${PROBE_FILE}" 2>&1)"
+          probe_output="$(CUDA_HOME="${link_dir}" "${INSTALL_PREFIX}/bin/datacrumbs_probe_configurator" "${CONFIG_YAML}" "${PROBE_FILE}" 2>&1)"
           probe_status=$?
           set -e
           printf '%s\n' "${probe_output}"
@@ -322,6 +375,19 @@ jobs:
           else
             test -s "${PROBE_FILE}"
           fi
+
+          # The symlinked targets are written as the real libc file.
+          zcat -f "${PROBE_FILE}" | python3 -c '
+          import json, os, sys
+          real = sys.argv[1]
+          doc = json.load(sys.stdin)
+          targets = [t for c in doc["categories"] if c.get("name") == "sys_io_link" for t in c["targets"]]
+          print("sys_io_link targets:", json.dumps(targets))
+          assert len(targets) == 4, "expected 4 sys_io_link targets"
+          for t in targets:
+              assert t["binary"] == real, t["binary"] + " is not " + real
+              assert not os.path.islink(t["binary"]), t["binary"] + " is a symlink"
+          ' "${libc_real}"
 
           set +x
 
@@ -398,6 +464,95 @@ jobs:
           test -f "${OUT_FILE}"
           test "$(wc -c <"${OUT_FILE}")" = "16777216"
 
+          # Calls with a file offset (pread64) and stdio calls (fread/fwrite), 1 MiB each so they
+          # stay above the small-event threshold.
+          set +e
+          timeout --signal=TERM --kill-after=10s 60s \
+            "${INSTALL_PREFIX}/bin/datacrumbs_wrap" python3 - "${OUT_FILE}" <<'EOF_PY'
+          import ctypes
+          import os
+          import sys
+
+          path = sys.argv[1]
+          mib = 1 << 20
+          fd = os.open(path, os.O_RDONLY)
+          for i in range(4):
+              assert len(os.pread(fd, mib, (i + 1) * mib)) == mib
+          os.close(fd)
+
+          libc = ctypes.CDLL("libc.so.6")
+          libc.fopen.restype = ctypes.c_void_p
+          libc.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+          for name in ("fread", "fwrite", "fread_unlocked", "fwrite_unlocked"):
+              fn = getattr(libc, name)
+              fn.restype = ctypes.c_size_t
+              fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
+          libc.fclose.argtypes = [ctypes.c_void_p]
+          buf = ctypes.create_string_buffer(mib)
+          src = libc.fopen(path.encode(), b"rb")
+          dst = libc.fopen((path + ".stdio").encode(), b"wb")
+          assert src and dst
+          for read, write in ((libc.fread, libc.fwrite), (libc.fread_unlocked, libc.fwrite_unlocked)):
+              for _ in range(4):
+                  assert read(buf, 4096, mib // 4096, src) == mib // 4096
+                  assert write(buf, 4096, mib // 4096, dst) == mib // 4096
+          libc.fclose(src)
+          libc.fclose(dst)
+          EOF_PY
+          stdio_status=$?
+          set -e
+          if [[ "${stdio_status}" -ne 0 ]]; then
+            echo "offset/stdio workload failed with status ${stdio_status}"
+            exit "${stdio_status}"
+          fi
+          test "$(wc -c <"${OUT_FILE}.stdio")" = "8388608"
+
+          # pread64 from the main thread (at 9 MiB) and from a second thread (at 8 MiB); the ids are
+          # checked against the trace's pid/tid in the next step. Tracing is enabled per thread by
+          # datacrumbs_start (the preload constructor runs it on the main thread only), so the
+          # second thread calls it, and datacrumbs_stop, itself.
+          set +e
+          timeout --signal=TERM --kill-after=10s 60s \
+            "${INSTALL_PREFIX}/bin/datacrumbs_wrap" python3 - "${OUT_FILE}" <<'EOF_PY'
+          import ctypes
+          import json
+          import os
+          import sys
+          import threading
+
+          client = ctypes.CDLL(None)  # libdatacrumbs_client.so, preloaded by datacrumbs_wrap
+          path = sys.argv[1]
+          mib = 1 << 20
+          fd = os.open(path, os.O_RDONLY)
+          ids = {"pid": os.getpid(), "main": threading.get_native_id()}
+
+          def reads(offset):
+              for _ in range(4):
+                  assert len(os.pread(fd, mib, offset)) == mib
+
+          def worker():
+              ids["worker"] = threading.get_native_id()
+              client.datacrumbs_start()
+              reads(8 * mib)
+              client.datacrumbs_stop()
+
+          t = threading.Thread(target=worker)
+          t.start()
+          t.join()
+          reads(9 * mib)
+          os.close(fd)
+          assert ids["pid"] == ids["main"] != ids["worker"]
+          with open(path + ".ids", "w") as f:
+              json.dump(ids, f)
+          print("thread workload ids:", ids)
+          EOF_PY
+          thread_status=$?
+          set -e
+          if [[ "${thread_status}" -ne 0 ]]; then
+            echo "thread workload failed with status ${thread_status}"
+            exit "${thread_status}"
+          fi
+
           sleep 5
           "${INSTALL_PREFIX}/bin/datacrumbs_service_wrapper" stop "${JOB_ID}" "${service_user}" "${PROBE_FILE}"
           trap - EXIT
@@ -422,6 +577,77 @@ jobs:
           ! sudo systemctl is-active --quiet "datacrumbs@${JOB_ID}.service"
           test -s "${final_log_file}"
           grep -q . "${final_log_file}"
+
+      - name: Verify plugin events in the trace
+        run: |
+          set -euo pipefail
+          sudo find "${TRACE_DIR}" -type f -print
+          # Events of a custom probe carry its name as the category.
+          count_events() {
+            sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+              grep -o "\"cat\":\"$1\"" | wc -l
+          }
+          sys_io_events="$(count_events sys_io)"
+          minimal_events="$(count_events minimal)"
+          echo "sys_io events: ${sys_io_events}, minimal events: ${minimal_events}"
+          test "${sys_io_events}" -gt 0
+          test "${minimal_events}" -gt 0
+          # sys_io data calls carry their offset, and fread/fwrite are traced.
+          sys_io_lines() {
+            sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+              grep '"cat":"sys_io"' || true
+          }
+          offset_events="$(sys_io_lines | grep -c '"offset":' || true)"
+          fread_events="$(sys_io_lines | grep -c '"name":"fread"' || true)"
+          fwrite_events="$(sys_io_lines | grep -c '"name":"fwrite"' || true)"
+          echo "sys_io events with offset: ${offset_events}, fread: ${fread_events}, fwrite: ${fwrite_events}"
+          sys_io_lines | grep -m 3 -E '"name":"(pread64|fread|fwrite)"' || true
+          test "${offset_events}" -gt 0
+          test "${fread_events}" -gt 0
+          test "${fwrite_events}" -gt 0
+          # Calls through libc reach the targets signed through symlinks.
+          link_lines() {
+            sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+              grep '"cat":"sys_io_link"' || true
+          }
+          link_fread="$(link_lines | grep -c '"name":"fread_unlocked"' || true)"
+          link_fwrite="$(link_lines | grep -c '"name":"fwrite_unlocked"' || true)"
+          echo "sys_io_link fread_unlocked: ${link_fread}, fwrite_unlocked: ${link_fwrite}"
+          test "${link_fread}" -gt 0
+          test "${link_fwrite}" -gt 0
+          # pid is the process id and tid the thread id: the second thread's pread64 calls (offset
+          # 8 MiB) carry pid = process, tid = that thread; the main thread's (9 MiB) pid = tid.
+          cat >"${RUNNER_TEMP}/check_pid_tid.py" <<'EOF_PY'
+          import json
+          import sys
+
+          ids = json.load(open(sys.argv[1]))
+          pid, main, worker = ids["pid"], ids["main"], ids["worker"]
+          by_offset = {8 << 20: [], 9 << 20: []}
+          for line in sys.stdin:
+              line = line.strip().rstrip(",")
+              if not line.startswith("{"):
+                  continue
+              try:
+                  event = json.loads(line)
+              except ValueError:
+                  continue
+              args = event.get("args", {})
+              if event.get("name") == "pread64" and args.get("offset") in by_offset:
+                  if event.get("pid") in (pid, worker):
+                      by_offset[args["offset"]].append((event["pid"], event["tid"]))
+          print("ids:", ids)
+          print("pread64 (pid, tid) at 8 MiB (worker):", by_offset[8 << 20])
+          print("pread64 (pid, tid) at 9 MiB (main):", by_offset[9 << 20])
+          assert by_offset[8 << 20] and by_offset[9 << 20], "thread workload events missing"
+          assert all(e == (pid, worker) for e in by_offset[8 << 20]), "worker events: pid/tid wrong"
+          assert all(e == (pid, main) for e in by_offset[9 << 20]), "main events: pid/tid wrong"
+          EOF_PY
+          sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+            python3 "${RUNNER_TEMP}/check_pid_tid.py" "${OUT_FILE}.ids"
+          # The target on a missing libc symbol was skipped, not fatal.
+          sudo grep -rh "sys_io_missing" "${LOG_DIR}" | head -n 5 || true
+          sudo grep -rq "Custom probe sys_io_missing.datacrumbs_ci_no_such_symbol (plugin sys_io) not attached" "${LOG_DIR}"
 
       - name: Upload datacrumbs logs
         if: always()

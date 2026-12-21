@@ -1,0 +1,57 @@
+# capture_probes entry for the sys_io plugin. Paste it under capture_probes: in a host
+# config for datacrumbs_probe_configurator; it needs a datacrumbs built with
+# -DDATACRUMBS_PLUGIN_SYS_IO=ON. Each call is one event: its entry and exit programs
+# attach with the same cookie. Drop the targets of calls you do not want traced.
+# fread and fwrite are libc functions (uprobes); "auto:libc.so.6" is resolved to the
+# node's libc by datacrumbs_probe_configurator.
+- name: sys_io
+  probe: custom
+  type: custom
+  plugin: sys_io
+  targets:
+    - {program: openat_entry, function: openat}
+    - {program: openat_exit, function: openat, ret: true}
+    - {program: read_entry, function: read}
+    - {program: read_exit, function: read, ret: true}
+    - {program: write_entry, function: write}
+    - {program: write_exit, function: write, ret: true}
+    - {program: close_entry, function: close}
+    - {program: close_exit, function: close, ret: true}
+    - {program: fallocate_entry, function: fallocate}
+    - {program: fallocate_exit, function: fallocate, ret: true}
+    - {program: fdatasync_entry, function: fdatasync}
+    - {program: fdatasync_exit, function: fdatasync, ret: true}
+    - {program: flock_entry, function: flock}
+    - {program: flock_exit, function: flock, ret: true}
+    - {program: fsync_entry, function: fsync}
+    - {program: fsync_exit, function: fsync, ret: true}
+    - {program: ftruncate_entry, function: ftruncate}
+    - {program: ftruncate_exit, function: ftruncate, ret: true}
+    - {program: lseek_entry, function: lseek}
+    - {program: lseek_exit, function: lseek, ret: true}
+    - {program: pread64_entry, function: pread64}
+    - {program: pread64_exit, function: pread64, ret: true}
+    - {program: preadv_entry, function: preadv}
+    - {program: preadv_exit, function: preadv, ret: true}
+    - {program: preadv2_entry, function: preadv2}
+    - {program: preadv2_exit, function: preadv2, ret: true}
+    - {program: pwrite64_entry, function: pwrite64}
+    - {program: pwrite64_exit, function: pwrite64, ret: true}
+    - {program: pwritev_entry, function: pwritev}
+    - {program: pwritev_exit, function: pwritev, ret: true}
+    - {program: pwritev2_entry, function: pwritev2}
+    - {program: pwritev2_exit, function: pwritev2, ret: true}
+    - {program: readahead_entry, function: readahead}
+    - {program: readahead_exit, function: readahead, ret: true}
+    - {program: readv_entry, function: readv}
+    - {program: readv_exit, function: readv, ret: true}
+    - {program: writev_entry, function: writev}
+    - {program: writev_exit, function: writev, ret: true}
+    - {program: open_entry, function: open}
+    - {program: open_exit, function: open, ret: true}
+    - {program: openat2_entry, function: openat2}
+    - {program: openat2_exit, function: openat2, ret: true}
+    - {program: fread_entry, function: fread, binary: "auto:libc.so.6"}
+    - {program: fread_exit, function: fread, binary: "auto:libc.so.6", ret: true}
+    - {program: fwrite_entry, function: fwrite, binary: "auto:libc.so.6"}
+    - {program: fwrite_exit, function: fwrite, binary: "auto:libc.so.6", ret: true}
