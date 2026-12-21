@@ -36,6 +36,12 @@ jobs:
             runner: ubuntu-24.04
             flow_name: Build and Flow Test
             flow_id: manager
+          # Single-machine mode: probe manager on a Unix socket, no munge installed.
+          - os_name: ubuntu-24.04
+            runner: ubuntu-24.04
+            flow_name: Local Mode Flow Test
+            flow_id: local
+            datacrumbs_cmake_args: -DDATACRUMBS_PROBE_MANAGER=LOCAL
     runs-on: ${{ matrix.runner }}
 
     steps:
@@ -88,13 +94,14 @@ jobs:
             libjson-c-dev \
             zlib1g-dev \
             libsqlite3-dev \
-            libmunge-dev \
-            munge \
             jq \
             patchelf \
             python3 \
             openmpi-bin \
             libopenmpi-dev
+          if [[ "${{ matrix.flow_id }}" != "local" ]]; then
+            sudo apt-get install -y libmunge-dev munge
+          fi
           if [[ ! -d "/usr/src/linux-headers-$(uname -r)" ]]; then
             sudo apt-get install -y "linux-headers-$(uname -r)" || sudo apt-get install -y linux-headers-generic
           fi
@@ -194,7 +201,10 @@ jobs:
             -DDATACRUMBS_INSTALL_USER="${USER}" \
             -DDATACRUMBS_CONFIGURED_LOG_DIR="${LOG_DIR}" \
             -DDATACRUMBS_CONFIGURED_TRACE_DIR="${TRACE_DIR}" \
-            -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)"
+            -DDATACRUMBS_KERNEL_HEADERS_PATH="/usr/src/linux-headers-$(uname -r)" \
+            -DDATACRUMBS_PLUGIN_SYS_IO=ON \
+            -DDATACRUMBS_PLUGIN_DIRS="${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal" \
+            ${{ matrix.datacrumbs_cmake_args }}
 
       - name: Build datacrumbs
         run: |
@@ -247,6 +257,7 @@ jobs:
           ldd "${probe_exec}" | grep -q "libclang"
 
       - name: Start munge for probe manager authentication
+        if: matrix.flow_id != 'local'
         run: |
           set -euo pipefail
           if [[ ! -s /etc/munge/munge.key ]]; then
@@ -280,6 +291,14 @@ jobs:
           rm -f "${CONFIG_YAML}"
           "${INSTALL_PREFIX}/bin/datacrumbs_configure_template" "${config_template_yaml}" "${CONFIG_YAML}"
           test -f "${CONFIG_YAML}"
+          # Also trace with the plugins built in: their capture entries go under capture_probes.
+          for capture in \
+            "${GITHUB_WORKSPACE}/datacrumbs/etc/datacrumbs/plugins/sys_io/capture.yaml" \
+            "${GITHUB_WORKSPACE}/datacrumbs/tests/plugins/minimal/capture.yaml"; do
+            printf '\n' >> "${CONFIG_YAML}"
+            sed 's/^/  /' "${capture}" >> "${CONFIG_YAML}"
+          done
+          cat "${CONFIG_YAML}"
           rm -f "${PROBE_FILE}"
           probe_dir="$(dirname "${PROBE_FILE}")"
           fallback_probe_file=""
@@ -422,6 +441,21 @@ jobs:
           ! sudo systemctl is-active --quiet "datacrumbs@${JOB_ID}.service"
           test -s "${final_log_file}"
           grep -q . "${final_log_file}"
+
+      - name: Verify plugin events in the trace
+        run: |
+          set -euo pipefail
+          sudo find "${TRACE_DIR}" -type f -print
+          # Events of a custom probe carry its name as the category.
+          count_events() {
+            sudo find "${TRACE_DIR}" -type f -print0 | sudo xargs -0 -r zcat -f |
+              grep -o "\"cat\":\"$1\"" | wc -l
+          }
+          sys_io_events="$(count_events sys_io)"
+          minimal_events="$(count_events minimal)"
+          echo "sys_io events: ${sys_io_events}, minimal events: ${minimal_events}"
+          test "${sys_io_events}" -gt 0
+          test "${minimal_events}" -gt 0
 
       - name: Upload datacrumbs logs
         if: always()
